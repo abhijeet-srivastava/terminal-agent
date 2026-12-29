@@ -7,6 +7,8 @@ const LINE_LENGTH_SHOWN = 160;
 export class PlainOutput {
   private midLine = false;
   private costUsd = 0;
+  /** Call names of starts already shown, so a blocked call isn't named twice. */
+  private shownCalls = new Set<string>();
 
   constructor(private readonly write: (text: string) => void) {}
 
@@ -26,9 +28,12 @@ export class PlainOutput {
         this.line("[The reply was interrupted. Ignore the partial text above.]");
         break;
       case "tool_start":
-        this.line(`> ${event.name} ${shorten(printable(JSON.stringify(event.input) ?? ""))}`);
+        this.shownCalls.add(event.id);
+        this.line(`> ${this.toolText(event.name, event.input)}`);
         break;
       case "tool_end": {
+        if (!this.shownCalls.has(event.id)) this.line(`> ${this.toolText(event.name, null)}`);
+        this.shownCalls.delete(event.id);
         const lines = printable(event.result.output).trimEnd().split("\n");
         this.line(`  ${event.result.ok ? "ok" : "FAILED"} (${event.name})`);
         for (const line of lines.slice(0, OUTPUT_LINES_SHOWN)) this.line(`  | ${shorten(line)}`);
