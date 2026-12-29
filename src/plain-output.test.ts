@@ -14,6 +14,35 @@ test("starts a new line after streamed text", () => {
   expect(text()).toBe('Looking\n> read_file {"path":"a.ts"}\n');
 });
 
+test("shows a blocked call by name, and a normal call only once", () => {
+  const { output, text } = capture();
+  // A blocked call has no tool_start, only the tool_end that says it failed.
+  output.show({
+    type: "tool_end",
+    id: "1",
+    name: "run_shell",
+    result: { ok: false, output: "Tool call blocked: too dangerous" },
+  });
+  // A normal call has a tool_start first, so its name is not shown again.
+  output.show({ type: "tool_start", id: "2", name: "read_file", input: { path: "a.ts" } });
+  output.show({
+    type: "tool_end",
+    id: "2",
+    name: "read_file",
+    result: { ok: true, output: "the file" },
+  });
+  expect(text()).toBe(
+    [
+      "> run_shell",
+      "  FAILED (run_shell)",
+      "  | Tool call blocked: too dangerous",
+      '> read_file {"path":"a.ts"}',
+      "  ok (read_file)",
+      "  | the file",
+    ].join("\n") + "\n",
+  );
+});
+
 test("removes terminal control codes and shortens long output", () => {
   const { output, text } = capture();
   const lines = ["\x1b[2Jfirst", ...Array(10).fill("line")].join("\n");
