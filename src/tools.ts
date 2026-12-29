@@ -1,9 +1,15 @@
 
-export type Tool<Input> = {
-  name: string;
-  description: string;                          // the model reads this
-  inputSchema: object;                          // JSON Schema for the arguments
-  onInterrupted: "rerun" | "report_unknown";
+export type ToolDefinition = {
+    name: string;
+    description: string;
+    inputSchema: object;
+}
+
+export type InterruptedPolicy = "rerun" | "report_unknown";
+
+export type InterruptedPolicies = Record<string, InterruptedPolicy>;
+
+export type Tool<Input> = ToolDefinition & {
   run(input: Input, signal: AbortSignal): Promise<ToolResult>;
 };
 

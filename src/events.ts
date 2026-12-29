@@ -1,5 +1,5 @@
 import type { ToolResult } from "./tools";
-import type { Message } from "./messages";
+import type { Message } from "./message";
 
 
 export type TODO = {
