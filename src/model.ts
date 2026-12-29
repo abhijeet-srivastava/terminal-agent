@@ -17,13 +17,15 @@ export type ModelEvent =
         input: unknown;
     }
     | {
+        // Sent at most once per call, with the totals for that call.
         type: "usage_changed";
         inputTokens: number;
         outputTokens: number;
         costUsd: number;
     }
     | {type: "completed" , "reason": "output_limit" | "tool_call" | "finished" }
-    | {type: "error"; error: Error; retryable: boolean };
+    // retryAfterMs: how long the provider asked us to wait, if it said so.
+    | {type: "error"; error: Error; retryable: boolean; retryAfterMs?: number };
 
 export interface Model {
     stream(input: ModelInput): AsyncIterable<ModelEvent>;

@@ -9,70 +9,77 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
   my source files unless I ask.
 - For each step: explain the idea, give small snippets or hints, set me a task,
   then review what I wrote and correct mistakes.
-- Finish the low-level design before we start coding.
+- On 2026-12-29 I asked Claude to implement the remaining parts one by one,
+  asking me for each open decision before writing the code that depends on it.
 
-## Architecture (agreed)
+## Architecture
 
 - My machine (trusted): terminal UI, session and agent loop, hooks, budget, API keys.
 - Sandbox (untrusted): MCP tool server and one git worktree per task.
-- One turn: check limits, plan, PreToolUse hooks, run tool in sandbox,
-  shorten output, PostToolUse hooks, repeat until there are no tool calls.
-- Tool errors go back to the model as normal results.
-
-## Proposed decisions (I have not objected to any)
-
-- Stack: Bun, TypeScript, Ink. OpenRouter is suggested for models, not confirmed.
+- Stack: Bun, TypeScript, Ink. Check with `bun check` and `bun test`.
 - The UI only sees a stream of events.
-- The model rewrites the whole plan each time.
-- Tools connect over MCP StreamableHTTP. Each result is capped at about 4k tokens.
+- Tools connect over MCP StreamableHTTP.
 - The sandbox is the main protection. Hooks are the second layer.
-- Limits: 50 turns, 200k context, $5 per task. Summarize old turns at about 150k.
 - My machine pushes and opens the PR, so the GitHub token never enters the
   sandbox. This differs from the lesson.
+- Limits: 50 turns, 200k context, $5 per task, 4k tokens per tool result.
+- Model: Qwen4 35B-A3B Uncensored from Inferway (https://inferway.ai/docs), an
+  OpenAI-compatible API. The key is `API_KEY` in `.env`. Settings and prices are in
+  `src/openai-model.ts`. Check it for real with `bun scripts/check-model.ts`.
 
-## Crash recovery (designed)
+## Decisions
 
-    .agent/<session-id>/
-      events.jsonl   every message, tool start and tool finish; append only
-      state.json     plan, budget used, sandbox ID, branch, last commit
+One turn: check limits, save `turn_started`, summarize if needed, call the model,
+run each tool call, commit, save the state. One tool call: PreToolUse, save
+`tool_start`, run, PostToolUse, shorten, save the tool message.
 
-- Write state.json to a temporary file, then rename it.
-- Ignore a half-written last line in events.jsonl.
-- Record a tool call before running it and again after it finishes.
-- Commit after each turn that changes files, and copy commits to my machine.
-- Resume: load both files, reconnect to or recreate the sandbox, give any
-  unfinished tool call a result, continue the loop.
-- Rerun an interrupted call only if it is idempotent. Otherwise tell the model
-  the outcome is unknown and let it check.
+- Record an event before yielding it.
+- `ok: false` is for the model. A thrown error is for the loop.
+- A failed tool does not fail the session. A reached limit does.
+- Hooks fail closed. PreToolUse crashes: block the call. PostToolUse crashes:
+  withhold the output and say the tool ran. SessionStart crashes: fail the session.
+- Hide secrets before shortening, so none is cut in half and missed.
+- Model errors: retry 3 times (1s, 2s, 4s) if retryable, and discard partial text.
+- Reply cut off by the output limit: run none of its tools, ask it to continue.
+- Summarize at 150k tokens. Keep the task and the last 5 turns word for word.
+- Plan: the model sends the whole plan through `update_plan`, which runs on my
+  machine.
+- The loop commits, not the model. The model's git tool has only status and diff.
+  A failed commit is retried once, then the session fails.
+- First Ctrl-C: wait for the tool, commit, end as cancelled. Second: kill the
+  sandbox and stop waiting.
+- The sandbox is killed after success or a second Ctrl-C, and otherwise kept.
 
-## Data types so far
+## Crash recovery
 
-    type Tool<Input> = {
-      name: string;
-      description: string;
-      inputSchema: object;
-      onInterrupted: "rerun" | "report_unknown";
-      run(input: Input, signal: AbortSignal): Promise<ToolResult>;
-    };
-    type ToolResult = { ok: boolean; output: string };
+    .agent/<session-id>/       append-only files, one JSON value per line
+      events.jsonl   turn_started, usage_changed, tool_start, message,
+                     history_summarized, session_ended
+      state.jsonl    turn, cost, plan, sandbox ID, last commit;
+                     the last line is the current state
 
-- read_file: rerun. edit_file: report_unknown. run_shell: always report_unknown.
+- A half-written last line is ignored when reading and removed when reopening.
+  Damage anywhere else is an error.
+- No `session_ended` and no running process means the session crashed.
+- Match tool calls by ID: no `tool_start` means it never ran; `tool_start` without
+  a tool message means it was interrupted.
+- Interrupted or disconnected calls follow `interruptedPolicies` in `src/agent.ts`.
+  Tools not listed count as `report_unknown`.
+- Connection lost: reconnect up to 3 times. If the sandbox is gone, the session fails.
 
 ## Where we are
 
-Low-level design, part 1 (data types). I still owe answers to these. Ask me for
-them and review my answers. Do not answer them for me:
-
-1. Which onInterrupted value fits ripgrep and tree_sitter_symbols?
-2. The git tool handles status, diff, commit and push. Does one value work for
-   all four? If not, how should the design change?
+Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
+(`src/plan.ts`), file storage (`src/storage.ts`) and the model adapter
+(`src/openai-model.ts`). The adapter is tested against a local server, but not yet
+against Inferway. The sandbox is still only an interface, with fakes in the tests.
 
 ## Next
 
-1. Rest of the data types: events, plan, messages, tool calls
-2. Session states: running, cancelling, completed, failed, cancelled
-3. Interfaces: Model, Tool, Hook, Sandbox
-4. The loop in pseudocode, including errors and cancellation
-5. Storage details
-6. Then implementation, starting with 1a: an agent that emits events
-   (1b session state, 1c Ctrl-C and SessionEnd, 1d Ink UI)
+1. Run `bun scripts/check-model.ts` with a real key, and confirm the prices: the
+   ones I gave are lower than those in Inferway's catalog on 2026-12-29.
+2. A real `Sandbox` and `SandboxProvider`, with the MCP tool server. `Sandbox`
+   still has no way to copy commits to my machine.
+3. Resume after a crash. The saved state still needs the branch name.
+4. Terminal UI with Ink, and `index.ts` to start it.
+5. Push and open the PR from my machine.
