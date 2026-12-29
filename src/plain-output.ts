@@ -72,6 +72,12 @@ export class PlainOutput {
     this.write(`${this.midLine ? "\n" : ""}${text}\n`);
     this.midLine = false;
   }
+
+  /** Shows a tool by name and input. The input may be unknown for blocked calls. */
+  private toolText(name: string, input: unknown): string {
+    const text = input === null ? "" : shorten(printable(JSON.stringify(input) ?? ""));
+    return text === "" ? name : `${name} ${text}`;
+  }
 }
 
 /** Removes control characters, so untrusted output can't control the terminal. */
