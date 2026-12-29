@@ -2,8 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CANCEL_RUNNING } from "../sandbox/protocol";
+import { DetachedTransport } from "./detached-transport";
 import type { Sandbox, SandboxInfo, SandboxProvider, TurnCommit } from "./sandbox";
 import type { ToolCall, ToolDefinition, ToolResult } from "./tools";
 
@@ -103,11 +103,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const client = new Client({ name: "terminal-agent", version: "1.0.0" });
     await client.connect(
-      new StdioClientTransport({
-        command: "docker",
-        args: ["exec", "--interactive", id, "bun", "/opt/agent/server.js"],
-        stderr: "ignore",
-      }),
+      new DetachedTransport(["docker", "exec", "--interactive", id, "bun", "/opt/agent/server.js"]),
     );
     return new DockerSandbox(
       { id, worktreepath: WORK_FOLDER, branch, baseCommit },
@@ -292,6 +288,8 @@ async function runBytes(command: string[], stdin?: Uint8Array): Promise<Uint8Arr
     stdin: stdin ?? "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    // Its own process group, so Ctrl-C can't interrupt it, for example mid-commit.
+    detached: true,
   });
   const [stdout, stderr, exitCode] = await Promise.all([
     child.stdout.bytes(),

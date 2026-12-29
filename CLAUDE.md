@@ -24,7 +24,8 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
 - The sandbox is the main protection. Hooks are the second layer.
 - My machine pushes and opens the PR, so the GitHub token never enters the
   sandbox. This differs from the lesson.
-- Limits: 50 turns, 200k context, $5 per task, 4k tokens per tool result.
+- Limits: 50 turns, 200k context, $0.50 per task (the lesson uses $5), 4k tokens per
+  tool result.
 - Model: Qwen4 35B-A3B Uncensored from Inferway (https://inferway.ai/docs), an
   OpenAI-compatible API. The key is `API_KEY` in `.env`. Settings and prices are in
   `src/openai-model.ts`. Check it for real with `bun scripts/check-model.ts`.
@@ -40,6 +41,9 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 - A failed tool does not fail the session. A reached limit does.
 - Hooks fail closed. PreToolUse crashes: block the call. PostToolUse crashes:
   withhold the output and say the tool ran. SessionStart crashes: fail the session.
+- PreToolUse blocks only deleting the whole repo or its `.git`. It catches mistakes,
+  not tricks. PostToolUse replaces known key formats with `[hidden]`.
+- Child processes run in their own process group, so Ctrl-C reaches only the agent.
 - Hide secrets before shortening, so none is cut in half and missed.
 - Model errors: retry 3 times (1s, 2s, 4s) if retryable, and discard partial text.
 - Reply cut off by the output limit: run none of its tools, ask it to continue.
@@ -79,16 +83,20 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
 (`src/plan.ts`), file storage (`src/storage.ts`), the model adapter
 (`src/openai-model.ts`) and the Docker sandbox (`src/docker-sandbox.ts` on my Mac,
-`sandbox/` inside the container). The adapter is tested against a local server, but
-not yet against Inferway. Nothing connects the parts yet: `index.ts` is a stub.
+`sandbox/` inside the container), the hooks (`src/default-hooks.ts`) and plain text
+output (`src/plain-output.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
+in a small demo repo with the real model. Ctrl-C once and twice, the cost limit and
+both hooks were also checked for real.
+
+Run it from this folder, so that `.env` is loaded:
+
+    bun index.ts [--repo <folder>] [--max-cost <usd>] "<task>"
 
 ## Next
 
-1. Run `bun scripts/check-model.ts` with a real key, and confirm the prices: the
-   ones I gave are lower than those in Inferway's catalog on 2026-12-29.
-2. `index.ts`: connect the parts and run a first real task with plain text output.
-3. Hooks: block dangerous commands, hide secrets in output.
-4. Terminal UI with Ink.
-5. Resume after a crash.
-6. Push and open the PR from my machine.
-7. The `tree_sitter_symbols` tool.
+1. Confirm the prices against Inferway's dashboard: the ones I gave are lower than
+   those in its catalog on 2026-12-29.
+2. Terminal UI with Ink.
+3. Resume after a crash.
+4. Push and open the PR from my machine.
+5. The `tree_sitter_symbols` tool.

@@ -22,7 +22,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxTurns: 50,
   maxContextTokens: 200_000,
   summarizeAtTokens: 150_000,
-  maxCostUsd: 5,
+  maxCostUsd: 0.5,
   maxToolOutputTokens: 4_000,
 };
 

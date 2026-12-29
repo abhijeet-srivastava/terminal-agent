@@ -24,6 +24,8 @@ export async function openSessionStorage(
   const folder = sessionFolder(root, sessionId);
   // Readable only by this user, because the log holds code and command output.
   await mkdir(folder, { recursive: true, mode: 0o700 });
+  // Keeps git from ever picking up the logs, whatever the repo's own .gitignore says.
+  await Bun.write(join(root, ".agent", ".gitignore"), "*\n");
 
   const events = await JsonlFile.open(join(folder, "events.jsonl"));
   const states = await JsonlFile.open(join(folder, "state.jsonl"));

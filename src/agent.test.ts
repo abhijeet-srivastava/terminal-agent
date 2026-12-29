@@ -76,14 +76,14 @@ describe("Agent.checkLimits", () => {
     });
   });
 
-  test("cost of exactly $5 stops", () => {
+  test("cost of exactly $0.50 stops", () => {
     const agent = createAgent();
 
-    agent.totalCostUsd = 5;
+    agent.totalCostUsd = 0.5;
 
     expect(agent.checkLimits()).toEqual({
       action: "stop",
-      reason: "Cost limit reached ($5.00 / $5.00)",
+      reason: "Cost limit reached ($0.50 / $0.50)",
     });
   });
 
@@ -107,11 +107,11 @@ describe("Agent.checkLimits", () => {
     const agent = createAgent();
 
     agent.contextTokens = 150_000;
-    agent.totalCostUsd = 5.01;
+    agent.totalCostUsd = 0.51;
 
     expect(agent.checkLimits()).toEqual({
       action: "stop",
-      reason: "Cost limit reached ($5.01 / $5.00)",
+      reason: "Cost limit reached ($0.51 / $0.50)",
     });
   });
 });
