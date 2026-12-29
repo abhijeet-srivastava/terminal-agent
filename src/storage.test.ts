@@ -14,6 +14,7 @@ const state = (n: number): SavedState => ({
   totalCostUsd: n / 10,
   plan: [],
   sandboxId: "sandbox-1",
+  branch: "agent/session-1",
   lastCommit: `commit-${n}`,
 });
 

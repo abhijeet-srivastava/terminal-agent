@@ -6,6 +6,7 @@ export type SavedState = {
   totalCostUsd: number;
   plan: TODO[];
   sandboxId: string;
+  branch: string;
   lastCommit: string | null;
 };
 

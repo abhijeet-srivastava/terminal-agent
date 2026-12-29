@@ -220,6 +220,7 @@ export class Agent {
       totalCostUsd: this.totalCostUsd,
       plan: this.plan,
       sandboxId: this.sandbox.info.id,
+      branch: this.sandbox.info.branch,
       lastCommit: this.lastCommit,
     });
   }

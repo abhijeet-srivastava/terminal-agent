@@ -4,6 +4,10 @@ import type { ToolCall, ToolDefinition, ToolResult } from "./tools";
 export type SandboxInfo = {
     id: string;
     worktreepath: string;
+    /** The branch in your repo that receives the agent's commits. */
+    branch: string;
+    /** The commit the agent started from. */
+    baseCommit: string;
 }
 
 export type TurnCommit = {
@@ -26,7 +30,7 @@ export interface Sandbox {
   }): Promise<ToolResult>;
 
   /**
-   * Commits any changes, then returns HEAD, or null if HEAD is still lastCommit.
+   * Commits any changes and copies new commits to your repo, then returns HEAD, or null if HEAD is still lastCommit.
    * Comparing with lastCommit makes a retry safe: if the first try committed but
    * its reply was lost, the retry still returns that commit.
    */

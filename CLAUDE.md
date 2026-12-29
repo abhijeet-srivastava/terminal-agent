@@ -15,10 +15,12 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
 ## Architecture
 
 - My machine (trusted): terminal UI, session and agent loop, hooks, budget, API keys.
-- Sandbox (untrusted): MCP tool server and one git worktree per task.
+- Sandbox (untrusted): MCP tool server and its own copy of the repo, one per task.
 - Stack: Bun, TypeScript, Ink. Check with `bun check` and `bun test`.
 - The UI only sees a stream of events.
-- Tools connect over MCP StreamableHTTP.
+- Sandbox: a Docker container on my Mac with no network. Tools connect over MCP
+  stdio through `docker exec`, because an offline container can't accept HTTP.
+  This differs from the lesson.
 - The sandbox is the main protection. Hooks are the second layer.
 - My machine pushes and opens the PR, so the GitHub token never enters the
   sandbox. This differs from the lesson.
@@ -48,6 +50,11 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
   A failed commit is retried once, then the session fails.
 - First Ctrl-C: wait for the tool, commit, end as cancelled. Second: kill the
   sandbox and stop waiting.
+- The sandbox starts from my last commit and warns if I have uncommitted changes.
+- Packages: `bun install` runs once from `bun.lock`, without install scripts, before
+  the model starts. Then the network is cut for good. No `bun.lock`: never online.
+- Each commit is copied to the branch `agent/<session-id>` in my repo. My checked-out
+  files are never touched, and rewritten history is refused.
 - The sandbox is killed after success or a second Ctrl-C, and otherwise kept.
 
 ## Crash recovery
@@ -55,7 +62,7 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
     .agent/<session-id>/       append-only files, one JSON value per line
       events.jsonl   turn_started, usage_changed, tool_start, message,
                      history_summarized, session_ended
-      state.jsonl    turn, cost, plan, sandbox ID, last commit;
+      state.jsonl    turn, cost, plan, sandbox ID, branch, last commit;
                      the last line is the current state
 
 - A half-written last line is ignored when reading and removed when reopening.
@@ -70,16 +77,18 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 ## Where we are
 
 Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
-(`src/plan.ts`), file storage (`src/storage.ts`) and the model adapter
-(`src/openai-model.ts`). The adapter is tested against a local server, but not yet
-against Inferway. The sandbox is still only an interface, with fakes in the tests.
+(`src/plan.ts`), file storage (`src/storage.ts`), the model adapter
+(`src/openai-model.ts`) and the Docker sandbox (`src/docker-sandbox.ts` on my Mac,
+`sandbox/` inside the container). The adapter is tested against a local server, but
+not yet against Inferway. Nothing connects the parts yet: `index.ts` is a stub.
 
 ## Next
 
 1. Run `bun scripts/check-model.ts` with a real key, and confirm the prices: the
    ones I gave are lower than those in Inferway's catalog on 2026-12-29.
-2. A real `Sandbox` and `SandboxProvider`, with the MCP tool server. `Sandbox`
-   still has no way to copy commits to my machine.
-3. Resume after a crash. The saved state still needs the branch name.
-4. Terminal UI with Ink, and `index.ts` to start it.
-5. Push and open the PR from my machine.
+2. `index.ts`: connect the parts and run a first real task with plain text output.
+3. Hooks: block dangerous commands, hide secrets in output.
+4. Terminal UI with Ink.
+5. Resume after a crash.
+6. Push and open the PR from my machine.
+7. The `tree_sitter_symbols` tool.

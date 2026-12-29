@@ -470,7 +470,7 @@ describe("Agent.runTurn", () => {
     const inputs: ModelInput[] = [];
     const counts = { runTool: 0, commit: 0, resume: 0 };
     const sandbox: Sandbox = {
-      info: { id: "sandbox-1", worktreepath: "/work" },
+      info: { id: "sandbox-1", worktreepath: "/work", branch: "agent/1", baseCommit: "base" },
       toolDefinitions: async () => [],
       runTool: async (request) => {
         counts.runTool++;
@@ -541,7 +541,14 @@ describe("Agent.runTurn", () => {
     expect((await drain(agent)).result).toEqual({ next: "continue" });
     expect(agent.messages.map((message) => message.role)).toEqual(["user", "assistant", "tool"]);
     expect(states).toEqual([
-      { turn: 1, totalCostUsd: 0, plan: [], sandboxId: "sandbox-1", lastCommit: "abc" },
+      {
+        turn: 1,
+        totalCostUsd: 0,
+        plan: [],
+        sandboxId: "sandbox-1",
+        branch: "agent/1",
+        lastCommit: "abc",
+      },
     ]);
   });
 
@@ -712,7 +719,7 @@ describe("Agent.run and Agent.cancel", () => {
     const counts = { kill: 0, commit: 0 };
     const agent = createAgent(saved, {
       sandbox: {
-        info: { id: "sandbox-1", worktreepath: "/work" },
+        info: { id: "sandbox-1", worktreepath: "/work", branch: "agent/1", baseCommit: "base" },
         toolDefinitions: async () =>
           ["read_file", "update_plan"].map((name) => ({
             name,
