@@ -9,10 +9,11 @@ const replyDone: AgentEvent = {
   type: "message",
   message: { role: "assistant", content: "", toolCalls: [] },
 };
-const toolEnd = (name: string, ok: boolean, output: string): AgentEvent => ({
+const toolEnd = (name: string, ok: boolean, output: string, input: unknown = {}): AgentEvent => ({
   type: "tool_end",
   id: "1",
   name,
+  input,
   result: { ok, output },
 });
 const numbered = (count: number) =>
@@ -49,13 +50,23 @@ test("shows a tool as running, then logs it with its result", () => {
   expect(texts(ended)).toEqual(['> read_file {"path":"a.ts"}', "  ok (read_file) lines 1-2 of 9"]);
 });
 
-test("names a blocked call, which has no tool_start", () => {
-  const state = run([toolEnd("run_shell", false, "Tool call blocked: too dangerous")]);
+test("shows a blocked call in full, though it has no tool_start", () => {
+  const command = `${"cd src && ".repeat(30)}rm -rf .\x1b[2J`;
+  const reason = `Tool call blocked: ${"too dangerous ".repeat(30)}end`;
+  const state = run([toolEnd("run_shell", false, reason, { command })]);
   expect(texts(state)).toEqual([
-    "> run_shell",
+    `> run_shell ${JSON.stringify({ command })}`,
     "  FAILED (run_shell)",
-    "  | Tool call blocked: too dangerous",
+    `  | ${reason}`,
   ]);
+  expect(texts(state).join()).not.toContain("\x1b");
+
+  // Very long input is still cut, and so is a long line from a tool that ran.
+  const huge = run([toolEnd("edit_file", false, "no", { text: "x".repeat(5000) })]);
+  expect(texts(huge)[0]!.length).toBeLessThan(1100);
+  const started = run([{ type: "tool_start", id: "1", name: "run_shell", input: {} }]);
+  const ran = run([toolEnd("run_shell", false, "x".repeat(500))], started);
+  expect(texts(ran).at(-1)!.length).toBeLessThan(200);
 });
 
 test.each([

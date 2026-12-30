@@ -537,7 +537,13 @@ export class Agent {
     const finalResult = this.shortenOutput(result);
 
     yield* this.addMessage({ role: "tool", toolCallId: call.id, result: finalResult });
-    yield { type: "tool_end", id: call.id, name: call.name, result: finalResult };
+    yield {
+      type: "tool_end",
+      id: call.id,
+      name: call.name,
+      input: call.input,
+      result: finalResult,
+    };
 
     return finalResult;
   }

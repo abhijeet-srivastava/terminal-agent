@@ -239,6 +239,10 @@ describe("Agent.executeToolCall", () => {
 
     expect(run.toolRuns()).toBe(0);
     expect(types(run.saved) as string[]).toEqual(["tool_not_run", "message"]);
+    // The display learns from this event what was blocked.
+    const notRun = run.saved[0] as unknown as { input: unknown };
+    expect(notRun.input).toBeDefined();
+    expect(run.yielded.at(-1)).toMatchObject({ type: "tool_end", input: notRun.input });
     expect(run.agent.messages).toEqual([
       {
         role: "tool",
@@ -1108,6 +1112,7 @@ describe("Agent.record", () => {
       type: "tool_end",
       id: "call-1",
       name: "read_file",
+      input: { path: "src/agent.ts" },
       result: { ok: true, output: "done" },
     };
     const replyPiece: AgentEvent = {

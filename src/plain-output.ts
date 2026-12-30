@@ -2,6 +2,8 @@ import type { AgentEvent } from "./events";
 
 const OUTPUT_LINES_SHOWN = 8;
 const LINE_LENGTH_SHOWN = 160;
+/** For calls that never ran, so you can see what was blocked. */
+const NOT_RUN_LENGTH_SHOWN = 1000;
 
 export const PLAN_MARKS = { pending: "[ ]", in_progress: "[>]", done: "[x]" };
 
@@ -18,7 +20,7 @@ export interface Output {
 export class PlainOutput implements Output {
   private midLine = false;
   private costUsd = 0;
-  /** Call names of starts already shown, so a blocked call isn't named twice. */
+  /** IDs of calls whose start was shown. A call that never ran has none. */
   private shownCalls = new Set<string>();
 
   constructor(private readonly write: (text: string) => void) {}
@@ -43,11 +45,14 @@ export class PlainOutput implements Output {
         this.line(`> ${toolText(event.name, event.input)}`);
         break;
       case "tool_end": {
-        if (!this.shownCalls.has(event.id)) this.line(`> ${toolText(event.name, null)}`);
-        this.shownCalls.delete(event.id);
+        const ran = this.shownCalls.delete(event.id);
+        if (!ran) this.line(`> ${notRunText(event.name, event.input)}`);
         const lines = printable(event.result.output).trimEnd().split("\n");
         this.line(`  ${event.result.ok ? "ok" : "FAILED"} (${printable(event.name)})`);
-        for (const line of lines.slice(0, OUTPUT_LINES_SHOWN)) this.line(`  | ${shorten(line)}`);
+        for (const line of lines.slice(0, OUTPUT_LINES_SHOWN)) {
+          // If it never ran, this is our own message, such as why it was blocked.
+          this.line(`  | ${ran ? shorten(line) : line}`);
+        }
         const more = lines.length - OUTPUT_LINES_SHOWN;
         if (more > 0) this.line(`  | ... ${more} more lines`);
         break;
@@ -91,11 +96,16 @@ export class PlainOutput implements Output {
   async close(): Promise<void> {}
 }
 
-/** Shows a tool by name and input. The input may be unknown for blocked calls. */
-export function toolText(name: string, input: unknown): string {
-  const text = input === null ? "" : shorten(printable(JSON.stringify(input) ?? ""));
+/** Shows a tool by name and input. */
+export function toolText(name: string, input: unknown, length = LINE_LENGTH_SHOWN): string {
+  const text = input === null ? "" : shorten(printable(JSON.stringify(input) ?? ""), length);
   // The model chooses the name too, and it may not be a real tool.
   return text === "" ? printable(name) : `${printable(name)} ${text}`;
+}
+
+/** Like toolText, but shows more of the input. */
+export function notRunText(name: string, input: unknown): string {
+  return toolText(name, input, NOT_RUN_LENGTH_SHOWN);
 }
 
 /** Removes control characters, so untrusted output can't control the terminal. */
@@ -103,6 +113,6 @@ export function printable(text: string): string {
   return text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-export function shorten(line: string): string {
-  return line.length <= LINE_LENGTH_SHOWN ? line : `${line.slice(0, LINE_LENGTH_SHOWN)}...`;
+export function shorten(line: string, length = LINE_LENGTH_SHOWN): string {
+  return line.length <= length ? line : `${line.slice(0, length)}...`;
 }

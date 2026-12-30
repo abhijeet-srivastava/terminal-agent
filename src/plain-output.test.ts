@@ -14,14 +14,17 @@ test("starts a new line after streamed text", () => {
   expect(text()).toBe('Looking\n> read_file {"path":"a.ts"}\n');
 });
 
-test("shows a blocked call by name, and a normal call only once", () => {
+test("shows a blocked call in full, and a normal call only once", () => {
   const { output, text } = capture();
+  const command = `${"cd src && ".repeat(30)}rm -rf .`;
+  const reason = `Tool call blocked: ${"too dangerous ".repeat(30)}end`;
   // A blocked call has no tool_start, only the tool_end that says it failed.
   output.show({
     type: "tool_end",
     id: "1",
     name: "run_shell",
-    result: { ok: false, output: "Tool call blocked: too dangerous" },
+    input: { command },
+    result: { ok: false, output: reason },
   });
   // A normal call has a tool_start first, so its name is not shown again.
   output.show({ type: "tool_start", id: "2", name: "read_file", input: { path: "a.ts" } });
@@ -29,16 +32,17 @@ test("shows a blocked call by name, and a normal call only once", () => {
     type: "tool_end",
     id: "2",
     name: "read_file",
-    result: { ok: true, output: "the file" },
+    input: { path: "a.ts" },
+    result: { ok: true, output: `the file ${"x".repeat(200)}` },
   });
   expect(text()).toBe(
     [
-      "> run_shell",
+      `> run_shell {"command":"${command}"}`,
       "  FAILED (run_shell)",
-      "  | Tool call blocked: too dangerous",
+      `  | ${reason}`,
       '> read_file {"path":"a.ts"}',
       "  ok (read_file)",
-      "  | the file",
+      `  | the file ${"x".repeat(151)}...`,
     ].join("\n") + "\n",
   );
 });
@@ -46,7 +50,7 @@ test("shows a blocked call by name, and a normal call only once", () => {
 test("removes terminal control codes and shortens long output", () => {
   const { output, text } = capture();
   const lines = ["\x1b[2Jfirst", ...Array(10).fill("line")].join("\n");
-  output.show({ type: "tool_end", id: "1", name: "run_shell", result: { ok: true, output: lines } });
+  output.show({ type: "tool_end", id: "1", name: "run_shell", input: {}, result: { ok: true, output: lines } });
   expect(text()).not.toContain("\x1b");
   expect(text()).toContain("| [2Jfirst\n");
   expect(text()).toContain("... 3 more lines");
@@ -55,7 +59,7 @@ test("removes terminal control codes and shortens long output", () => {
 test("removes terminal control codes from tool names", () => {
   const { output, text } = capture();
   output.show({ type: "tool_start", id: "1", name: "a\x1b[2J", input: {} });
-  output.show({ type: "tool_end", id: "1", name: "a\x1b[2J", result: { ok: true, output: "" } });
+  output.show({ type: "tool_end", id: "1", name: "a\x1b[2J", input: {}, result: { ok: true, output: "" } });
   expect(text()).not.toContain("\x1b");
 });
 

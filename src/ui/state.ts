@@ -1,6 +1,6 @@
 import type { AgentEvent, TODO } from "../events";
 import { updatePlanTool } from "../plan";
-import { printable, shorten, toolText } from "../plain-output";
+import { notRunText, printable, shorten, toolText } from "../plain-output";
 import type { ToolResult } from "../tools";
 
 /** Tools whose successful output the user rarely needs to read. */
@@ -60,11 +60,12 @@ export function reduce(state: UiState, event: AgentEvent): UiState {
     case "tool_start":
       return { ...state, runningTool: { id: event.id, text: toolText(event.name, event.input) } };
     case "tool_end": {
-      // A blocked call has no tool_start, so only its name is known.
+      // A call that never ran, such as a blocked one, has no tool_start.
       const { runningTool } = state;
-      const text = runningTool?.id === event.id ? runningTool.text : toolText(event.name, null);
+      const ran = runningTool?.id === event.id;
+      const text = ran ? runningTool.text : notRunText(event.name, event.input);
       const next = add({ ...state, runningTool: null }, "tool", `> ${text}`);
-      return addToolResult(next, clean(event.name), event.result);
+      return addToolResult(next, clean(event.name), event.result, ran);
     }
     case "plan":
       return { ...state, plan: event.items };
@@ -120,8 +121,11 @@ function finishReply(state: UiState): UiState {
   return text === "" ? next : add(next, "reply", text);
 }
 
-/** Shows little when a tool works, and the end of its output when it fails. */
-function addToolResult(state: UiState, name: string, result: ToolResult): UiState {
+/**
+ * Shows little when a tool works, and the end of its output when it fails. If it never
+ * ran, the output is our own message, such as why it was blocked, so no line is cut.
+ */
+function addToolResult(state: UiState, name: string, result: ToolResult, ran: boolean): UiState {
   const output = clean(result.output).trimEnd();
   const lines = output === "" ? [] : output.split("\n");
   if (result.ok && BRIEF_TOOLS.has(name)) {
@@ -138,7 +142,7 @@ function addToolResult(state: UiState, name: string, result: ToolResult): UiStat
   const shown = lines.slice(-(result.ok ? OK_LINES_SHOWN : FAILED_LINES_SHOWN));
   if (shown.length === 0) return next;
   const hidden = lines.slice(0, lines.length - shown.length);
-  const text = shown.map((line) => `  | ${shorten(line)}`);
+  const text = shown.map((line) => `  | ${ran ? shorten(line) : line}`);
   if (hidden.length > 0) text.unshift(`  | ... ${lineCount(hidden)} above`);
   return add(next, "output", text.join("\n"));
 }
