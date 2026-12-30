@@ -11,6 +11,12 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
   then review what I wrote and correct mistakes.
 - On 2026-12-29 I asked Claude to implement the remaining parts one by one,
   asking me for each open decision before writing the code that depends on it.
+- On 2026-12-30 I set the order of work for every item under "Next":
+  1. Write a plan and wait for my approval.
+  2. Create the scaffold, with placeholders where a business logic decision is needed.
+  3. Ask me for those decisions one at a time, and implement each one as I answer.
+     Suggest an answer if you have one, and say so if a decision contradicts another.
+  4. When the whole flow is ready, validate it with tests.
 
 ## Architecture
 
@@ -61,17 +67,25 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
   files are never touched, and rewritten history is refused.
 - The sandbox is killed after success or a second Ctrl-C, and otherwise kept.
 
-## Crash recovery
+## Resume and crash recovery
 
     .agent/<session-id>/       append-only files, one JSON value per line
       events.jsonl   turn_started, usage_changed, tool_start, message,
-                     history_summarized, session_ended
+                     history_summarized, session_ended, session_resumed
       state.jsonl    turn, cost, plan, sandbox ID, branch, last commit;
                      the last line is the current state
 
 - A half-written last line is ignored when reading and removed when reopening.
   Damage anywhere else is an error.
-- No `session_ended` and no running process means the session crashed.
+- A session can be resumed whenever its sandbox still exists and it isn't running.
+  `lock` in the same folder is a SQLite file lock, which the system drops when the
+  process ends. No `session_ended` and no lock means the session crashed.
+- On resume, cost carries on from the last run and turns start again from 0.
+- Before resuming, show what is done, what is pending and where it starts.
+- Calls that never ran: run them after a crash. After Ctrl-C, ask the user first, and
+  tell the model if they decline.
+- `--resume` takes only a session ID, no new instructions. Without an ID it lists the
+  sessions that can be resumed.
 - Match tool calls by ID: no `tool_start` means it never ran; `tool_start` without
   a tool message means it was interrupted.
 - Interrupted or disconnected calls follow `interruptedPolicies` in `src/agent.ts`.
@@ -84,19 +98,31 @@ Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
 (`src/plan.ts`), file storage (`src/storage.ts`), the model adapter
 (`src/openai-model.ts`) and the Docker sandbox (`src/docker-sandbox.ts` on my Mac,
 `sandbox/` inside the container), the hooks (`src/default-hooks.ts`) and plain text
-output (`src/plain-output.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
+output (`src/plain-output.ts`), and resume (`src/restore.ts`, `src/session-lock.ts`,
+`src/resume-summary.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
 in a small demo repo with the real model. Ctrl-C once and twice, the cost limit and
-both hooks were also checked for real.
+both hooks were also checked for real. On 2026-12-30 resume was too, after `kill -9` and
+after Ctrl-C with both answers.
 
 Run it from this folder, so that `.env` is loaded:
 
     bun index.ts [--repo <folder>] [--max-cost <usd>] "<task>"
+    bun index.ts [--repo <folder>] [--max-cost <usd>] --resume [session-id]
 
 ## Next
 
-1. Confirm the prices against Inferway's dashboard: the ones I gave are lower than
-   those in its catalog on 2026-12-29.
+In priority order:
+
+1. Push and open the PR from my machine.
 2. Terminal UI with Ink.
-3. Resume after a crash.
-4. Push and open the PR from my machine.
+3. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
+   to Langfuse. Saved events have no timestamps yet.
+4. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
+   turns and cost. Results go in `eval/results.jsonl`.
 5. The `tree_sitter_symbols` tool.
+6. Safety tests: try to escape the sandbox and to get past the delete guard.
+7. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
+   and `SessionEnd` exist but do nothing yet.
+8. Diff preview for edits.
+9. Startup in under 2 seconds.
+10. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.

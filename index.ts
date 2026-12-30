@@ -1,16 +1,24 @@
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { Agent, DEFAULT_LIMITS, interruptedPolicies } from "./src/agent";
 import { createHooks } from "./src/default-hooks";
 import { DockerSandboxProvider } from "./src/docker-sandbox";
 import { INFERWAY_QWEN, OpenAIModel } from "./src/openai-model";
 import { PlainOutput } from "./src/plain-output";
-import { openSessionStorage } from "./src/storage";
+import { type RestoredSession, restoreSession } from "./src/restore";
+import { callText, resumeSummary, sessionListEntry } from "./src/resume-summary";
+import { lockSession } from "./src/session-lock";
+import type { SavedState } from "./src/state";
+import { listSessionIds, loadSession, openSessionStorage } from "./src/storage";
 import { SYSTEM_PROMPT } from "./src/system-prompt";
 
 const USAGE = `Usage: bun index.ts [options] "<task>"
+       bun index.ts [options] --resume [session-id]
 
   --repo <folder>    The git repo to work on (default: the current folder)
-  --max-cost <usd>   Stop when the session has cost this much (default: ${DEFAULT_LIMITS.maxCostUsd})`;
+  --max-cost <usd>   Stop when the session has cost this much, including the cost
+                     before a resume (default: ${DEFAULT_LIMITS.maxCostUsd})
+  --resume           Continue a session. Without an ID, list the ones you can resume`;
 
 const EXIT_CODES = { completed: 0, failed: 1, cancelled: 130 };
 
@@ -29,18 +37,26 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: {
       repo: { type: "string", default: "." },
+      resume: { type: "boolean", default: false },
       "max-cost": { type: "string", default: String(DEFAULT_LIMITS.maxCostUsd) },
     },
   });
   const task = positionals.join(" ").trim();
   const maxCostUsd = Number(values["max-cost"]);
-  if (task === "" || !(maxCostUsd > 0)) throw new Error(`Give a task and a valid cost.\n\n${USAGE}`);
+  if (!(maxCostUsd > 0)) throw new Error(`Give a valid cost.\n\n${USAGE}`);
+  if (values.resume ? positionals.length > 1 : task === "") {
+    const problem = values.resume ? "Give only a session ID with --resume." : "Give a task.";
+    throw new Error(`${problem}\n\n${USAGE}`);
+  }
+  if (values.resume && task === "") return listSessions(await findRepo(values.repo));
 
   const apiKey = process.env.API_KEY;
   if (!apiKey) throw new Error("API_KEY is not set. Add it to .env in the folder you run this from.");
 
   const repo = await findRepo(values.repo);
-  const sessionId = newSessionId();
+  // Before Ctrl-C is handled below, so that it simply quits while a question is open.
+  const resumed = values.resume ? await prepareResume(repo, task, maxCostUsd) : null;
+  const sessionId = resumed ? task : newSessionId();
 
   // Ctrl-C: the first press stops cleanly, the second kills the sandbox, and the
   // third quits even if something is stuck.
@@ -64,18 +80,24 @@ async function main(): Promise<number> {
     });
   });
 
-  output.line(`Session ${sessionId}\nStarting the sandbox.`);
+  output.line(resumed ? "\nReconnecting to the sandbox." : `Session ${sessionId}\nStarting the sandbox.`);
   const sandboxProvider = new DockerSandboxProvider(repo, (message) => output.line(message));
-  const sandbox = await sandboxProvider.bootstrap(sessionId);
+  const sandbox = resumed
+    ? await sandboxProvider.resume(resumed.state.sandboxId)
+    : await sandboxProvider.bootstrap(sessionId);
+  if (!sandbox) throw new Error("The session's sandbox no longer exists.");
+  // A new sandbox holds no work yet, but a resumed one does, so that one is kept.
+  const undoStart = () => (resumed ? sandbox.disconnect() : sandbox.kill());
   if (presses > 0) {
-    await sandbox.kill();
+    await undoStart();
     return EXIT_CODES.cancelled;
   }
 
   const storage = await openSessionStorage(repo, sessionId).catch(async (error) => {
-    await sandbox.kill();
+    await undoStart();
     throw error;
   });
+  const unlock = resumed ? resumed.unlock : lockSession(repo, sessionId);
   agent = new Agent({
     sessionId,
     repo,
@@ -91,7 +113,13 @@ async function main(): Promise<number> {
   });
 
   let outcome: keyof typeof EXIT_CODES = "failed";
-  for await (const event of agent.run(task)) {
+  const events = resumed
+    ? agent.resume(resumed.session, {
+        lastCommit: resumed.state.lastCommit,
+        runStoppedCalls: resumed.runStoppedCalls,
+      })
+    : agent.run(task);
+  for await (const event of events) {
     output.show(event);
     if (event.type === "session_ended") outcome = event.outcome;
   }
@@ -100,6 +128,7 @@ async function main(): Promise<number> {
   // second Ctrl-C, the agent ignored it, so the sandbox still has to be removed.
   await cancelling;
   if (presses > 1) await sandbox.kill().catch(() => {});
+  unlock?.();
 
   const { id, branch, baseCommit } = sandbox.info;
   if (await branchExists(repo, branch)) {
@@ -110,9 +139,94 @@ async function main(): Promise<number> {
   }
   // After success or a second Ctrl-C, the agent has already removed the sandbox.
   if (outcome === "failed" || (outcome === "cancelled" && presses < 2)) {
-    output.line(`The sandbox was kept. To remove it: docker rm --force ${id.slice(0, 12)}`);
+    output.line(`The sandbox was kept. To continue this session:`);
+    output.line(`  bun index.ts --repo "${repo}" --resume ${sessionId}`);
+    output.line(`To remove the sandbox instead: docker rm --force ${id.slice(0, 12)}`);
   }
   return EXIT_CODES[outcome];
+}
+
+type PreparedResume = {
+  session: RestoredSession;
+  state: SavedState;
+  runStoppedCalls: boolean;
+  unlock: () => void;
+};
+
+/** Checks that a session can be resumed, and shows the user where it stands. */
+async function prepareResume(
+  repo: string,
+  sessionId: string,
+  maxCostUsd: number,
+): Promise<PreparedResume> {
+  if (!(await listSessionIds(repo)).includes(sessionId)) {
+    throw new Error(`There is no session ${sessionId} in ${repo}. To list them, use --resume without an ID.`);
+  }
+  // Locked before reading, so no other process can still be adding to the files.
+  const unlock = lockSession(repo, sessionId);
+  if (!unlock) throw new Error(`Session ${sessionId} is still running.`);
+
+  const { events, state } = await loadSession(repo, sessionId);
+  const session = restoreSession(events);
+  if (!session || !state) throw new Error(`Session ${sessionId} stopped before it saved anything to resume.`);
+  if (!(await new DockerSandboxProvider(repo).existingIds()).has(state.sandboxId)) {
+    throw new Error(`The sandbox of session ${sessionId} no longer exists, so it can't be resumed.`);
+  }
+
+  output.line(`Session ${sessionId}\n${resumeSummary(session)}`);
+  if (!session.finished && session.totalCostUsd >= maxCostUsd) {
+    throw new Error(
+      `This session has already cost $${session.totalCostUsd.toFixed(4)}, and the limit is ` +
+        `$${maxCostUsd}. To continue, give a higher --max-cost.`,
+    );
+  }
+  return { session, state, unlock, runStoppedCalls: await askAboutStoppedCalls(session) };
+}
+
+/** After Ctrl-C, asks before running the calls it stopped. After a crash, they just run. */
+async function askAboutStoppedCalls(session: RestoredSession): Promise<boolean> {
+  const neverRan = session.pendingCalls.filter(({ started }) => !started);
+  if (!session.stoppedByUser || neverRan.length === 0) return true;
+  if (!process.stdin.isTTY) {
+    throw new Error("You stopped this session before some tool calls ran. Resume it in a terminal to choose what to do with them.");
+  }
+
+  output.line("\nYou stopped the session before these tool calls ran:");
+  for (const { call } of neverRan) output.line(`  > ${callText(call)}`);
+  // Not in terminal mode, so that Ctrl-C still quits.
+  const terminal = createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+  try {
+    const answer = await terminal.question("Run them now? If not, the agent is told you declined. [y/N] ");
+    return /^y(es)?$/i.test(answer.trim());
+  } finally {
+    terminal.close();
+  }
+}
+
+async function listSessions(repo: string): Promise<number> {
+  const sandboxes = await new DockerSandboxProvider(repo).existingIds();
+  const entries: string[] = [];
+  for (const sessionId of await listSessionIds(repo)) {
+    try {
+      const { events, state } = await loadSession(repo, sessionId);
+      const session = restoreSession(events);
+      if (!session || !state || !sandboxes.has(state.sandboxId)) continue;
+      const unlock = lockSession(repo, sessionId);
+      if (!unlock) continue;
+      unlock();
+      entries.push(sessionListEntry(sessionId, session));
+    } catch (error) {
+      // One damaged session must not hide the others.
+      output.line(`Skipped ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (entries.length === 0) {
+    output.line("There are no sessions to resume in this repo.");
+    return 0;
+  }
+  output.line(`Sessions you can resume:\n\n${entries.join("\n\n")}\n\nTo resume one:`);
+  output.line(`  bun index.ts --repo "${repo}" --resume <session-id>`);
+  return 0;
 }
 
 async function findRepo(folder: string): Promise<string> {

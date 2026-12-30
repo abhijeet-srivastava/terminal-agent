@@ -12,6 +12,7 @@ import type { AgentEvent } from "./events";
 import type { Hooks } from "./hooks";
 import type { Message } from "./message";
 import type { Model, ModelEvent, ModelInput } from "./model";
+import { type RestoredSession, restoreSession } from "./restore";
 import type { Sandbox, SandboxProvider } from "./sandbox";
 import type { SavedState } from "./state";
 import type { ToolCall, ToolResult } from "./tools";
@@ -22,6 +23,7 @@ type TestableAgent = {
   callModel(): AsyncGenerator<AgentEvent, ModelReply>;
   runTurn(): AsyncGenerator<AgentEvent, TurnResult>;
   run(task: string): AsyncGenerator<AgentEvent>;
+  resume: Agent["resume"];
   cancel(): Promise<void>;
   state: string;
   executeToolCall(call: ToolCall): AsyncGenerator<AgentEvent, ToolResult>;
@@ -894,6 +896,181 @@ describe("Agent.run and Agent.cancel", () => {
 
     expect(saved.at(-1)).toEqual({ type: "session_ended", outcome: "cancelled" });
     expect(ended).toEqual(["cancelled"]);
+  });
+});
+
+describe("Agent.resume", () => {
+  const calls: ToolCall[] = [
+    { id: "call-1", name: "run_shell", input: { command: "one" } },
+    { id: "call-2", name: "read_file", input: { path: "two" } },
+    { id: "call-3", name: "run_shell", input: { command: "three" } },
+  ];
+  const reply: AgentEvent[] = [
+    { type: "message", message: { role: "user", content: "the task" } },
+    { type: "turn_started", turn: 1 },
+    { type: "message", message: { role: "assistant", content: "", toolCalls: calls } },
+  ];
+  const start = (call: ToolCall): AgentEvent => ({ type: "tool_start", ...call });
+  const result = (id: string): AgentEvent => ({
+    type: "message",
+    message: { role: "tool", toolCallId: id, result: { ok: true, output: "saved" } },
+  });
+
+  /** Resumes from the log. The model then calls no tool, which ends the session. */
+  async function resume(
+    log: AgentEvent[],
+    options: { runStoppedCalls?: boolean; change?: Partial<RestoredSession> } = {},
+  ) {
+    const saved: AgentEvent[] = [];
+    const states: SavedState[] = [];
+    const inputs: ModelInput[] = [];
+    const ran: string[] = [];
+    const commits: (string | null)[] = [];
+    let kills = 0;
+    const agent = createAgent(saved, {
+      sandbox: {
+        info: { id: "sandbox-1", worktreepath: "/work", branch: "agent/1", baseCommit: "base" },
+        toolDefinitions: async () => [],
+        runTool: async ({ toolCall }) => {
+          ran.push(toolCall.id);
+          return { ok: true, output: "ran now" };
+        },
+        commitTurn: async (lastCommit) => {
+          commits.push(lastCommit);
+          return null;
+        },
+        kill: async () => {
+          kills++;
+        },
+      },
+      hooks: {
+        sessionStart: async () => {},
+        sessionEnd: async () => {},
+        preToolUse: async () => ({ decision: "allowed" }),
+        postToolUse: async ({ result }) => result,
+      },
+      model: {
+        async *stream(input) {
+          inputs.push(input);
+          yield { type: "reply_text_piece", text: "Done" };
+          yield { type: "completed", reason: "finished" };
+        },
+      },
+      state: {
+        save: async (state) => {
+          states.push(state);
+        },
+      },
+    });
+    const session = restoreSession(log);
+    if (!session) throw new Error("expected a session");
+    const events: AgentEvent[] = [];
+    const stream = agent.resume(
+      { ...session, ...options.change },
+      { lastCommit: "commit-1", runStoppedCalls: options.runStoppedCalls ?? true },
+    );
+    for await (const event of stream) events.push(event);
+    const outputs = agent.messages.flatMap((m) => (m.role === "tool" ? [m.result.output] : []));
+    return { agent, events, saved, states, inputs, ran, commits, outputs, kills: () => kills };
+  }
+
+  test("after a crash, runs only the calls that are safe to run", async () => {
+    const { ran, outputs, inputs, commits, events } = await resume([
+      ...reply,
+      start(calls[0]!),
+    ]);
+
+    // call-1 may have changed something, so the model is told instead.
+    expect(ran).toEqual(["call-2", "call-3"]);
+    expect(outputs[0]).toContain("may have finished");
+    expect(outputs.slice(1)).toEqual(["ran now", "ran now"]);
+    // Every call has its result before the model is asked again.
+    expect(inputs[0]?.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "tool", "tool"]);
+    expect(commits).toEqual(["commit-1"]);
+    expect(events[0]).toEqual({ type: "session_resumed" });
+    expect(events.at(-1)).toEqual({ type: "session_ended", outcome: "completed" });
+  });
+
+  test("an interrupted read-only call runs again, and saved results are kept", async () => {
+    const { ran, outputs } = await resume([
+      ...reply,
+      start(calls[0]!),
+      result("call-1"),
+      start(calls[1]!),
+    ]);
+    expect(ran).toEqual(["call-2", "call-3"]);
+    expect(outputs[0]).toBe("saved");
+  });
+
+  test("declined calls don't run, and the model is told", async () => {
+    const { ran, outputs } = await resume(
+      [...reply, start(calls[0]!), result("call-1"), { type: "session_ended", outcome: "cancelled" }],
+      { runStoppedCalls: false },
+    );
+    expect(ran).toEqual([]);
+    expect(outputs[1]).toContain("never ran");
+    expect(outputs[2]).toContain("never ran");
+  });
+
+  test("cost carries on, turns start again, and the sandbox ID is saved first", async () => {
+    const { agent, events, states } = await resume(reply, {
+      change: { turnsDone: 50, totalCostUsd: 0.3, plan: [{ id: "1", text: "a", status: "done" }] },
+    });
+    expect(agent.totalCostUsd).toBe(0.3);
+    expect(agent.turn).toBe(1);
+    expect(events.find((event) => event.type === "turn_started")).toEqual({ type: "turn_started", turn: 1 });
+    expect(states[0]).toMatchObject({
+      sandboxId: "sandbox-1",
+      lastCommit: "commit-1",
+      totalCostUsd: 0.3,
+      plan: [{ text: "a" }],
+    });
+  });
+
+  test("a session over its cost limit stops without calling the model", async () => {
+    const { inputs, events } = await resume(reply, { change: { totalCostUsd: 0.5 } });
+    expect(inputs).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ outcome: "failed" });
+  });
+
+  test("a session that hit the context limit summarizes instead of failing", async () => {
+    const turns = [1, 2].flatMap((turn): AgentEvent[] => [
+      { type: "turn_started", turn },
+      { type: "message", message: { role: "assistant", content: "", toolCalls: [calls[1]!] } },
+      result("call-2"),
+    ]);
+    const { events } = await resume([reply[0]!, ...turns], { change: { contextTokens: 250_000 } });
+    expect(events.some((event) => event.type === "history_summarized")).toBe(true);
+    expect(events.at(-1)).toMatchObject({ outcome: "completed" });
+  });
+
+  test("a finished session is only cleaned up", async () => {
+    const { inputs, events, kills } = await resume([
+      reply[0]!,
+      { type: "message", message: { role: "assistant", content: "Done", toolCalls: [] } },
+    ]);
+    expect(inputs).toHaveLength(0);
+    expect(events.at(-1)).toEqual({ type: "session_ended", outcome: "completed" });
+    expect(kills()).toBe(1);
+  });
+
+  test("a cut-off reply is not a final answer", async () => {
+    const { inputs } = await resume([
+      reply[0]!,
+      { type: "message", message: { role: "assistant", content: "Do", toolCalls: [] }, cutOff: true },
+    ]);
+    expect(inputs[0]?.messages.at(-1)).toMatchObject({
+      role: "user",
+      content: expect.stringContaining("cut off"),
+    });
+  });
+
+  test("a session can be resumed again from what the resume saved", async () => {
+    const log = [...reply, start(calls[0]!)];
+    const { saved, agent } = await resume(log);
+    const again = restoreSession([...log, ...saved]);
+    expect(again?.messages).toEqual(agent.messages);
+    expect(again).toMatchObject({ finished: true, pendingCalls: [], turnsDone: 2 });
   });
 });
 

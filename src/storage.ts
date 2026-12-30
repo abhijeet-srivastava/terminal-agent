@@ -1,4 +1,4 @@
-import { mkdir, open, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import type { EventLog } from "./agent";
 import type { AgentEvent } from "./events";
@@ -47,7 +47,18 @@ export async function loadSession(root: string, sessionId: string): Promise<Load
   return { events, state: states.at(-1) ?? null };
 }
 
-function sessionFolder(root: string, sessionId: string): string {
+/** The IDs of all saved sessions, oldest first. */
+export async function listSessionIds(root: string): Promise<string[]> {
+  try {
+    const entries = await readdir(join(root, ".agent"), { withFileTypes: true });
+    return entries.flatMap((entry) => (entry.isDirectory() ? [entry.name] : [])).sort();
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export function sessionFolder(root: string, sessionId: string): string {
   // The ID becomes a folder name, so it must not be able to point elsewhere.
   if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) {
     throw new Error(`Invalid session ID: ${sessionId}`);

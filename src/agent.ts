@@ -4,6 +4,7 @@ import type { Hooks, PreToolUseDecision } from "./hooks";
 import type { Message } from "./message";
 import type { Model, ModelInput } from "./model";
 import { parsePlan, updatePlanTool } from "./plan";
+import type { RestoredSession, SessionEnd } from "./restore";
 import type { Sandbox, SandboxProvider } from "./sandbox";
 import type { SessionState } from "./session";
 import type { StateStore } from "./state";
@@ -80,8 +81,6 @@ export type TurnResult =
   | { next: "completed" }
   | { next: "failed"; reason: string };
 
-type SessionEnd = Extract<AgentEvent, { type: "session_ended" }>;
-
 type StreamOutcome =
   | { ok: true; reply: ModelReply }
   | {
@@ -121,12 +120,42 @@ export class Agent {
   /** Runs the whole session. The UI only ever sees the events yielded here. */
   async *run(task: string): AsyncGenerator<AgentEvent> {
     if (this.messages.length > 0) throw new Error("An Agent runs only one session");
+    yield* this.runSession(task, () => this.startTask(task));
+  }
 
+  /**
+   * Continues a saved session. Cost carries on from the last run, and turns start
+   * again from 0. With runStoppedCalls false, calls that never ran are not run now.
+   */
+  async *resume(
+    saved: RestoredSession,
+    options: { lastCommit: string | null; runStoppedCalls: boolean },
+  ): AsyncGenerator<AgentEvent> {
+    if (this.messages.length > 0) throw new Error("An Agent runs only one session");
+    this.messages = [...saved.messages];
+    this.plan = saved.plan;
+    this.lastCommit = options.lastCommit;
+    this.totalCostUsd = saved.totalCostUsd;
+    this.totalInputTokens = saved.totalInputTokens;
+    this.totalOutputTokens = saved.totalOutputTokens;
+    // A session that stopped at the context limit would stop again at once. Just
+    // below the limit, it summarizes its history first.
+    this.contextTokens = Math.min(saved.contextTokens, this.deps.limits.maxContextTokens - 1);
+    yield* this.runSession(saved.task, () => this.settleLastTurn(saved, options.runStoppedCalls));
+  }
+
+  /** Shared by new and resumed sessions. begin does what comes before the first turn. */
+  private async *runSession(
+    task: string,
+    begin: () => AsyncGenerator<AgentEvent, TurnResult>,
+  ): AsyncGenerator<AgentEvent> {
     // Stays "cancelled" if the UI stops reading: then neither the end of the try
     // block nor the catch is reached, only the finally.
     let end: SessionEnd = { type: "session_ended", outcome: "cancelled" };
     try {
       this.abort.signal.throwIfAborted();
+      // Saves the sandbox's ID, so even a crash in the first turn can be resumed.
+      await this.saveState();
       const { sessionId, repo } = this.deps;
       await this.deps.hooks.sessionStart({ sessionId, repo, task });
 
@@ -136,12 +165,9 @@ export class Agent {
         ...sandboxTools.filter((tool) => tool.name !== updatePlanTool.name),
         updatePlanTool,
       ];
-      yield* this.addMessage({ role: "user", content: task });
 
-      let result: TurnResult;
-      do {
-        result = yield* this.runTurn();
-      } while (result.next === "continue");
+      let result = yield* begin();
+      while (result.next === "continue") result = yield* this.runTurn();
 
       end =
         result.next === "completed"
@@ -156,6 +182,37 @@ export class Agent {
       await this.finish(end, task);
     }
     yield end;
+  }
+
+  private async *startTask(task: string): AsyncGenerator<AgentEvent, TurnResult> {
+    yield* this.addMessage({ role: "user", content: task });
+    return { next: "continue" };
+  }
+
+  /** Finishes the turn that the last run left incomplete. */
+  private async *settleLastTurn(
+    saved: RestoredSession,
+    runStoppedCalls: boolean,
+  ): AsyncGenerator<AgentEvent, TurnResult> {
+    const resumed: AgentEvent = { type: "session_resumed" };
+    await this.record(resumed);
+    yield resumed;
+    if (saved.finished) return { next: "completed" };
+    if (saved.needsCutOffNotice) yield* this.addMessage({ role: "user", content: CUT_OFF_NOTICE });
+
+    for (const { call, started } of saved.pendingCalls) {
+      this.abort.signal.throwIfAborted();
+      if (started && this.deps.interruptedPolicies[call.name] !== "rerun") {
+        yield* this.finishToolCall(call, { ok: false, output: INTERRUPTED_NOTICE });
+      } else if (!started && !runStoppedCalls) {
+        yield* this.finishToolCall(call, { ok: false, output: DECLINED_NOTICE });
+      } else {
+        yield* this.executeToolCall(call);
+      }
+    }
+
+    await this.commitChanges();
+    return { next: "continue" };
   }
 
   /** Saves the outcome, then cleans up. */
@@ -214,7 +271,10 @@ export class Agent {
       commit = await this.sandbox.commitTurn(this.lastCommit);
     }
     if (commit) this.lastCommit = commit.commitHash;
+    await this.saveState();
+  }
 
+  private async saveState(): Promise<void> {
     await this.deps.state.save({
       turn: this.turn,
       totalCostUsd: this.totalCostUsd,
@@ -268,7 +328,7 @@ export class Agent {
       },
       { showText: true },
     );
-    yield* this.addMessage(reply.message);
+    yield* this.addMessage(reply.message, reply.cutOff);
     if (reply.cutOff) yield* this.addMessage({ role: "user", content: CUT_OFF_NOTICE });
     return reply;
   }
@@ -378,8 +438,11 @@ export class Agent {
   }
 
   /** Saves a message, adds it to the history, then shows it to the UI. */
-  private async *addMessage(message: Message): AsyncGenerator<AgentEvent, void> {
-    const event: AgentEvent = { type: "message", message };
+  private async *addMessage(
+    message: Message,
+    cutOff = false,
+  ): AsyncGenerator<AgentEvent, void> {
+    const event: AgentEvent = { type: "message", message, ...(cutOff && { cutOff: true }) };
     await this.record(event);
     this.messages.push(message);
     yield event;
@@ -425,6 +488,14 @@ export class Agent {
       result = await this.cleanResult(call, rawResult);
     }
 
+    return yield* this.finishToolCall(call, result);
+  }
+
+  /** Saves and shows a call's result, which must already be free of secrets. */
+  private async *finishToolCall(
+    call: ToolCall,
+    result: ToolResult,
+  ): AsyncGenerator<AgentEvent, ToolResult> {
     // Shorten last: cutting first could split a secret so the hook misses it.
     const finalResult = this.shortenOutput(result);
 
@@ -571,6 +642,7 @@ export class Agent {
       case "turn_started":
       case "usage_changed":
       case "session_ended":
+      case "session_resumed":
       case "tool_start":
       case "message":
       case "history_summarized":
@@ -610,6 +682,14 @@ const SUMMARY_PROMPT =
 const CUT_OFF_NOTICE =
   "Your last reply was cut off by the output limit. Any tool calls in it were not run. " +
   "Continue from where you stopped, in smaller steps.";
+
+const INTERRUPTED_NOTICE =
+  "The session stopped while this tool was running. It may have finished, partly " +
+  "finished or not run at all, so check before running it again.";
+
+const DECLINED_NOTICE =
+  "This tool call never ran. The user stopped the session before it started, and chose " +
+  "not to run it when resuming. Don't repeat it unless the task can't be done without it.";
 
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
   await delay(ms, undefined, { signal });

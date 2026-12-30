@@ -14,7 +14,7 @@ export const INFERWAY_QWEN: OpenAIModelConfig = {
   baseUrl: "https://api.inferway.ai/v1",
   model: "qwen/qwen4-35b-a3b-uncensored",
   maxOutputTokens: 32_000,
-  usdPerMillionTokens: { input: 0.03, cachedInput: 0.0045, output: 0.18 },
+  usdPerMillionTokens: { input: 0.048, cachedInput: 0.0045, output: 0.288 },
 };
 
 export class OpenAIModel implements Model {

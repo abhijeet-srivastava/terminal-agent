@@ -70,8 +70,8 @@ test("streams text, then usage with the cost, then completed", async () => {
       type: "usage_changed",
       inputTokens: 1_000_000,
       outputTokens: 1_000_000,
-      // 0.6M at $0.03 + 0.4M cached at $0.0045 + 1M output at $0.18
-      costUsd: expect.closeTo(0.018 + 0.0018 + 0.18, 10),
+      // 0.6M at $0.048 + 0.4M cached at $0.0045 + 1M output at $0.288
+      costUsd: expect.closeTo(0.0288 + 0.0018 + 0.288, 10),
     },
     { type: "completed", reason: "finished" },
   ]);

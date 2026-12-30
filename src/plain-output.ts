@@ -3,6 +3,8 @@ import type { AgentEvent } from "./events";
 const OUTPUT_LINES_SHOWN = 8;
 const LINE_LENGTH_SHOWN = 160;
 
+export const PLAN_MARKS = { pending: "[ ]", in_progress: "[>]", done: "[x]" };
+
 /** Shows a session as plain text. The Ink interface will replace it. */
 export class PlainOutput {
   private midLine = false;
@@ -42,8 +44,9 @@ export class PlainOutput {
         break;
       }
       case "plan": {
-        const marks = { pending: "[ ]", in_progress: "[>]", done: "[x]" };
-        for (const { status, text } of event.items) this.line(`  ${marks[status]} ${printable(text)}`);
+        for (const { status, text } of event.items) {
+          this.line(`  ${PLAN_MARKS[status]} ${printable(text)}`);
+        }
         break;
       }
       case "history_summarized":
@@ -57,6 +60,9 @@ export class PlainOutput {
         this.line(`\nSession ${event.outcome}${reason}. Cost: $${this.costUsd.toFixed(4)}`);
         break;
       }
+      case "session_resumed":
+        this.line("\nSession resumed.");
+        break;
       case "message":
         // Already shown piece by piece, or as a tool result.
         break;
@@ -81,10 +87,10 @@ export class PlainOutput {
 }
 
 /** Removes control characters, so untrusted output can't control the terminal. */
-function printable(text: string): string {
+export function printable(text: string): string {
   return text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-function shorten(line: string): string {
+export function shorten(line: string): string {
   return line.length <= LINE_LENGTH_SHOWN ? line : `${line.slice(0, LINE_LENGTH_SHOWN)}...`;
 }

@@ -69,6 +69,18 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
   }
 
+  /** The IDs of all agent sandboxes that still exist, running or not. */
+  async existingIds(): Promise<Set<string>> {
+    const ids = await docker([
+      "ps",
+      "--all",
+      "--no-trunc",
+      `--filter=label=${LABEL}.branch`,
+      "--format={{.ID}}",
+    ]);
+    return new Set(ids.split("\n").filter(Boolean));
+  }
+
   async resume(sandboxId: string): Promise<DockerSandbox | null> {
     let labels: Record<string, string>;
     try {
