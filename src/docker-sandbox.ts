@@ -15,11 +15,16 @@ const LABEL = "terminal-agent";
 /** Longer than any tool may run, so only a stuck connection reaches it. */
 const TOOL_CALL_TIMEOUT_MS = 11 * 60_000;
 
+/** For one turn's commit and its copy to this machine together. */
+export type CommitLimits = { seconds: number; bytes: number };
+const COMMIT_LIMITS: CommitLimits = { seconds: 60, bytes: 100_000_000 };
+
 export class DockerSandboxProvider implements SandboxProvider {
   constructor(
     private readonly repo: string,
     /** Tells the user about slow steps and things they should know. */
     private readonly notify: (message: string) => void = () => {},
+    private readonly commitLimits = COMMIT_LIMITS,
   ) {}
 
   async bootstrap(sessionId: string): Promise<DockerSandbox> {
@@ -115,12 +120,22 @@ export class DockerSandboxProvider implements SandboxProvider {
 
     const client = new Client({ name: "terminal-agent", version: "1.0.0" });
     await client.connect(
-      new DetachedTransport(["docker", "exec", "--interactive", id, "bun", "/opt/agent/server.js"]),
+      new DetachedTransport([
+        "docker",
+        "exec",
+        "--interactive",
+        // Bun runs code named in the current folder's bunfig.toml, so not in the repo.
+        "--workdir=/opt/agent",
+        id,
+        "bun",
+        "/opt/agent/server.js",
+      ]),
     );
     return new DockerSandbox(
       { id, worktreepath: WORK_FOLDER, branch, baseCommit },
       this.repo,
       client,
+      this.commitLimits,
     );
   }
 
@@ -175,6 +190,7 @@ export class DockerSandbox implements Sandbox {
     readonly info: SandboxInfo,
     private readonly repo: string,
     private readonly client: Client,
+    private readonly commitLimits: CommitLimits,
   ) {}
 
   async toolDefinitions(): Promise<ToolDefinition[]> {
@@ -220,51 +236,91 @@ export class DockerSandbox implements Sandbox {
   }
 
   async commitTurn(lastCommit: string | null): Promise<TurnCommit | null> {
-    const { id, baseCommit, branch } = this.info;
-    const head = (
-      await inContainer(
-        id,
+    const { baseCommit, branch } = this.info;
+    const deadline = Date.now() + this.commitLimits.seconds * 1000;
+    const output = await this.runForCommit(
+      [
+        "bash",
+        "-euc",
         // The model could have added git hooks, so they are skipped.
         `git add --all
          git diff --cached --quiet ||
            git -c core.hooksPath=/dev/null commit --quiet --message "Agent changes"
          git rev-parse HEAD`,
-      )
-    ).trim();
+      ],
+      deadline,
+    );
+    const head = new TextDecoder().decode(output).trim();
     if (!/^[0-9a-f]{40,64}$/.test(head)) throw new Error("The sandbox returned an invalid commit");
 
     const since = lastCommit ?? baseCommit;
-    if (head !== since) await this.copyCommitsOut(since, branch);
+    if (head !== since) await this.copyCommitsOut(since, branch, deadline);
     return head === lastCommit ? null : { commitHash: head };
   }
 
+  /** Runs a command in the container that must finish by the deadline. */
+  private runForCommit(command: string[], deadline: number): Promise<Uint8Array> {
+    const secondsLeft = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+    return runBytes(
+      [
+        "docker",
+        "exec",
+        this.info.id,
+        // Stopping "docker exec" would leave the command running in the container.
+        // The first signal lets git remove its lock file, so the retry can work.
+        "timeout",
+        "--kill-after=2",
+        String(secondsLeft),
+        ...command,
+      ],
+      {
+        // Slightly later, in case the model's processes keep "timeout" from working.
+        timeoutMs: (secondsLeft + 4) * 1000,
+        timeoutExitCode: 124,
+        maxBytes: this.commitLimits.bytes,
+        what: "The turn's commit",
+      },
+    );
+  }
+
   /** Copies new commits to a branch in the real repo, without checking it out. */
-  private async copyCommitsOut(since: string, branch: string): Promise<void> {
-    const bundle = await runBytes(
-      ["docker", "exec", this.info.id, "git", "bundle", "create", "--quiet", "-", `${since}..HEAD`],
+  private async copyCommitsOut(since: string, branch: string, deadline: number): Promise<void> {
+    const bundle = await this.runForCommit(
+      ["git", "bundle", "create", "--quiet", "-", `${since}..HEAD`],
+      deadline,
     );
     const folder = await mkdtemp(join(tmpdir(), "agent-commits-"));
     try {
       const file = join(folder, "commits.bundle");
       await Bun.write(file, bundle);
       // Git checks the objects, and refuses if the branch's history was rewritten.
-      await run([
-        "git",
-        "-C",
-        this.repo,
-        "-c",
-        "fetch.fsckObjects=true",
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--no-recurse-submodules",
-        file,
-        `HEAD:refs/heads/${branch}`,
-      ]);
+      await runBytes(
+        [
+          "git",
+          "-C",
+          this.repo,
+          "-c",
+          "fetch.fsckObjects=true",
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--no-recurse-submodules",
+          file,
+          `HEAD:refs/heads/${branch}`,
+        ],
+        { timeoutMs: Math.max(1000, deadline - Date.now()), what: "Copying the turn's commit" },
+      );
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
+  }
+
+  /** Docker measures this, so nothing in the container can fake it. */
+  async diskBytes(): Promise<number> {
+    const size = await docker(["inspect", "--size", "--format={{.SizeRw}}", this.info.id]);
+    if (!/^\d+$/.test(size.trim())) throw new Error("Docker didn't report the sandbox's disk use");
+    return Number(size);
   }
 
   async kill(): Promise<void> {
@@ -292,10 +348,24 @@ function docker(args: string[], stdin?: Uint8Array): Promise<string> {
 }
 
 async function run(command: string[], stdin?: Uint8Array): Promise<string> {
-  return new TextDecoder().decode(await runBytes(command, stdin));
+  return new TextDecoder().decode(await runBytes(command, { stdin }));
 }
 
-async function runBytes(command: string[], stdin?: Uint8Array): Promise<Uint8Array> {
+type RunOptions = {
+  stdin?: Uint8Array;
+  timeoutMs?: number;
+  /** The exit code that also means it took too long. */
+  timeoutExitCode?: number;
+  /** The most output to accept. */
+  maxBytes?: number;
+  /** Names the step in the messages about limits. */
+  what?: string;
+};
+
+async function runBytes(
+  command: string[],
+  { stdin, timeoutMs, timeoutExitCode, maxBytes = Infinity, what = "The command" }: RunOptions = {},
+): Promise<Uint8Array> {
   const child = Bun.spawn(command, {
     stdin: stdin ?? "ignore",
     stdout: "pipe",
@@ -303,13 +373,46 @@ async function runBytes(command: string[], stdin?: Uint8Array): Promise<Uint8Arr
     // Its own process group, so Ctrl-C can't interrupt it, for example mid-commit.
     detached: true,
   });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    child.stdout.bytes(),
-    child.stderr.text(),
-    child.exited,
-  ]);
-  if (exitCode !== 0) {
-    throw new Error(`${command.slice(0, 2).join(" ")} failed: ${stderr.trim().slice(-1_000)}`);
+  let limitReached: string | undefined;
+  const stop = (reason: string) => {
+    limitReached ??= reason;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // It has already exited.
+    }
+  };
+  const tookTooLong = `${what} took too long and was stopped`;
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => stop(tookTooLong), timeoutMs);
+
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const readOutput = async () => {
+    for await (const chunk of child.stdout) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        chunks.length = 0;
+        stop(`${what} is larger than ${maxBytes / 1_000_000} MB`);
+      } else chunks.push(chunk);
+    }
+  };
+  let errors = "";
+  const readErrors = async () => {
+    const decoder = new TextDecoder();
+    // Only the end is shown, so a flood isn't kept in memory.
+    for await (const chunk of child.stderr) {
+      errors = (errors + decoder.decode(chunk, { stream: true })).slice(-10_000);
+    }
+  };
+  try {
+    const [exitCode] = await Promise.all([child.exited, readOutput(), readErrors()]);
+    if (exitCode === timeoutExitCode) limitReached ??= tookTooLong;
+    if (limitReached) throw new Error(limitReached);
+    if (exitCode !== 0) {
+      throw new Error(`${command.slice(0, 2).join(" ")} failed: ${errors.trim().slice(-1_000)}`);
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    clearTimeout(timer);
   }
-  return stdout;
 }

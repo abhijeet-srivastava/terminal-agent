@@ -470,6 +470,7 @@ describe("Agent.runTurn", () => {
     reply: ModelEvent[];
     runTool?: Sandbox["runTool"];
     commitTurn?: Sandbox["commitTurn"];
+    diskBytes?: number;
     resume?: () => "ok" | "gone" | "error";
   }) {
     const saved: AgentEvent[] = [];
@@ -487,6 +488,7 @@ describe("Agent.runTurn", () => {
         counts.commit++;
         return options.commitTurn ? options.commitTurn(lastCommit) : { commitHash: "abc" };
       },
+      diskBytes: async () => options.diskBytes ?? 0,
       kill: async () => {},
     };
     const agent = createAgent(saved, {
@@ -651,6 +653,16 @@ describe("Agent.runTurn", () => {
     expect(states).toEqual([]);
   });
 
+  test("a sandbox that uses too much disk ends the session, after saving the turn", async () => {
+    const { agent, states } = setUp({ reply: toolCall("read_file"), diskBytes: 12_300_000_000 });
+
+    const { result } = await drain(agent);
+    const reason = result.next === "failed" ? result.reason : "";
+    expect(reason).toContain("Disk limit reached (12.3/10.0 GB)");
+    expect(reason).toContain("docker rm --force sandbox-1");
+    expect(states[0]?.lastCommit).toBe("abc");
+  });
+
   test("update_plan changes the plan without using the sandbox", async () => {
     const items = [{ id: "1", text: "Fix the test", status: "in_progress" as const }];
     const { agent, counts, states } = setUp({ reply: toolCall("update_plan", { items }) });
@@ -739,6 +751,7 @@ describe("Agent.run and Agent.cancel", () => {
           counts.commit++;
           return null;
         },
+        diskBytes: async () => 0,
         kill: async () => {
           counts.kill++;
         },
@@ -945,6 +958,7 @@ describe("Agent.resume", () => {
           commits.push(lastCommit);
           return null;
         },
+        diskBytes: async () => 0,
         kill: async () => {
           kills++;
         },

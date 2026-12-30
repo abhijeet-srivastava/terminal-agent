@@ -24,6 +24,7 @@ type Script = {
   hooks?: Partial<Hooks>;
   toolDefinitions?: Sandbox["toolDefinitions"];
   limits?: Partial<AgentDeps["limits"]>;
+  diskBytes?: number;
 };
 
 function createAgent(log: AgentDeps["log"], script: Script): Agent {
@@ -33,6 +34,7 @@ function createAgent(log: AgentDeps["log"], script: Script): Agent {
     toolDefinitions: script.toolDefinitions ?? (async () => []),
     runTool: script.runTool ?? (async () => ({ ok: true, output: "tool output" })),
     commitTurn: async () => null,
+    diskBytes: async () => script.diskBytes ?? 0,
     kill: async () => {},
   } as unknown as Sandbox;
   return new Agent({

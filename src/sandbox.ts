@@ -36,5 +36,8 @@ export interface Sandbox {
    */
   commitTurn(lastCommit: string | null): Promise<TurnCommit | null>;
 
+  /** Bytes on disk that the sandbox added, including its copy of the repo and packages. */
+  diskBytes(): Promise<number>;
+
   kill(): Promise<void>;
 }

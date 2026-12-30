@@ -13,6 +13,8 @@ import type { InterruptedPolicies, ToolCall, ToolDefinition, ToolResult } from "
 export type Limits = {
   maxTurns: number;
   maxContextTokens: number;
+  /** Checked after each turn, so a single command can still go over it. */
+  maxDiskBytes: number;
   summarizeAtTokens: number;
   maxCostUsd: number;
   maxToolOutputTokens: number;
@@ -22,6 +24,7 @@ export type Limits = {
 export const DEFAULT_LIMITS: Limits = {
   maxTurns: 50,
   maxContextTokens: 200_000,
+  maxDiskBytes: 10_000_000_000,
   summarizeAtTokens: 150_000,
   maxCostUsd: 0.5,
   maxToolOutputTokens: 4_000,
@@ -260,6 +263,18 @@ export class Agent {
     }
 
     await this.commitChanges();
+    // Checked after the commit, so this turn's work is saved either way.
+    const diskBytes = await this.unlessForced(this.sandbox.diskBytes());
+    const { maxDiskBytes } = this.deps.limits;
+    if (diskBytes > maxDiskBytes) {
+      const [used, limit] = [diskBytes, maxDiskBytes].map((bytes) => (bytes / 1e9).toFixed(1));
+      return {
+        next: "failed",
+        reason:
+          `Disk limit reached (${used}/${limit} GB). The sandbox still holds this space. ` +
+          `To free it: docker rm --force ${this.sandbox.info.id.slice(0, 12)}`,
+      };
+    }
     return { next: "continue" };
   }
 

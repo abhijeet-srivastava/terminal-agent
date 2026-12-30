@@ -8,6 +8,7 @@ import {
   type ListToolsResult,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { ToolResult } from "../src/tools";
+import { stopLeftovers } from "./leftovers";
 import { CANCEL_RUNNING } from "./protocol";
 import { createTools } from "./tools";
 
@@ -40,14 +41,21 @@ async function call(name: string, input: unknown): Promise<ToolResult> {
   }
   const tool = tools.find((tool) => tool.name === name);
   if (!tool) return { ok: false, output: `There is no tool named ${name}.` };
-  return tool.run(input, running.signal);
+  try {
+    return await tool.run(input, running.signal);
+  } finally {
+    stopLeftovers();
+  }
 }
 
 // The agent has disconnected or crashed. Stop its commands, so none keeps changing
 // files while a new connection is working.
 process.stdin.on("end", () => {
   running.abort();
+  stopLeftovers();
   process.exit(0);
 });
 
+// An earlier server may have been killed before it could do this.
+stopLeftovers();
 await server.connect(new StdioServerTransport());

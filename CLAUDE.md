@@ -31,7 +31,7 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
 - My machine pushes and opens the PR, so the GitHub token never enters the
   sandbox. This differs from the lesson.
 - Limits: 50 turns, 200k context, $0.50 per task (the lesson uses $5), 4k tokens per
-  tool result.
+  tool result, 10 GB of disk.
 - Model: Qwen4 35B-A3B Uncensored from Inferway (https://inferway.ai/docs), an
   OpenAI-compatible API. The key is `API_KEY` in `.env`. Settings and prices are in
   `src/openai-model.ts`. Check it for real with `bun scripts/check-model.ts`.
@@ -47,8 +47,8 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 - A failed tool does not fail the session. A reached limit does.
 - Hooks fail closed. PreToolUse crashes: block the call. PostToolUse crashes:
   withhold the output and say the tool ran. SessionStart crashes: fail the session.
-- PreToolUse blocks only deleting the whole repo or its `.git`. It catches mistakes,
-  not tricks. PostToolUse replaces known key formats with `[hidden]`.
+- PreToolUse blocks deleting the whole repo or its `.git`, and git commands that can ruin
+  a session. It catches mistakes, not tricks (see "Safety"). PostToolUse replaces known key formats with `[hidden]`.
 - Child processes run in their own process group, so Ctrl-C reaches only the agent.
 - Hide secrets before shortening, so none is cut in half and missed.
 - Model errors: retry 3 times (1s, 2s, 4s) if retryable, and discard partial text.
@@ -95,13 +95,53 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 - Push only the checked commit to `agent/<session-id>`, never with force.
 - Model text is untrusted: hide keys, and defuse mentions and "closes #12".
 
+## Traces
+
+- Built from `events.jsonl` after a run ends (`src/trace.ts`), not live, so Langfuse can't
+  slow down or fail a session. `src/trace-export.ts` sends them with the OpenTelemetry SDK.
+- One trace per run, with a resume as a new run in the same Langfuse session: session, then
+  turns, then model calls (one per attempt) and tool calls.
+- Langfuse US cloud, free plan. The lesson self-hosts. `LANGFUSE_SECRET_KEY` and
+  `LANGFUSE_PROJECT_ID` go in `.env`; `LANGFUSE_BASE_URL` is optional.
+- Sent: the task, replies and tool inputs, with known key formats hidden. Tool outputs are
+  never sent, only their length. A model call's input has only the messages new to it.
+- Without keys: say nothing. One key missing or sending fails: a one-line warning, and the
+  session's result stays the same. Sending stops after 10 seconds in total.
+- A crashed run is sent when a resumed session ends, or with `--trace <session-id>`.
+- `traces.jsonl` lists the runs already sent. Span IDs are fixed, so Langfuse merges a run
+  that is sent twice, but it can show duplicates for about half a minute.
+- `run_started`, `model_call_started`, `model_call_ended` and `tool_not_run` are saved only
+  for traces. The UI never sees them, and resume ignores them.
+
+## Safety
+
+- `src/sandbox-escape.test.ts` plays a hostile model in real containers, without the
+  hooks. It tests our settings, not Docker itself.
+- The tool server and the model's commands run as the same user, so a command can stop the
+  server or fake its replies. That can only lose the connection or mislead the model.
+- The tool server starts outside the repo, because Bun runs code named in `bunfig.toml`.
+- The delete guard covers the common forms of `rm`, `find`, `xargs` and `mv .git`, but not
+  scripts such as Python's `rmtree`. Quoted text that only mentions them is allowed.
+- It also blocks `git clean -x` on the whole repo (packages can't be installed again
+  offline), and `git reset` to another commit and `git commit --amend` (rewritten history
+  is refused, which ends the session). `git reset main` gets through, because `main` could
+  be a file.
+- One turn's commit and its copy to my Mac get 60 seconds and 100 MB, compressed. Beyond
+  that the commit fails: one retry, then the session fails.
+- After every tool call, all processes it left behind are stopped (`sandbox/leftovers.ts`).
+- Disk: the session fails if the sandbox has added more than 10 GB, including the repo and
+  its packages. Checked after each turn's commit, so one command can still go over it. The
+  sandbox is kept, and the message says how to remove it.
+
 ## Resume and crash recovery
 
     .agent/<session-id>/       append-only files, one JSON value per line
       events.jsonl   turn_started, usage_changed, tool_start, message,
-                     history_summarized, session_ended, session_resumed
+                     history_summarized, session_ended, session_resumed, and the
+                     events for traces; each has a time
       state.jsonl    turn, cost, plan, sandbox ID, branch, last commit;
                      the last line is the current state
+      traces.jsonl   the runs already sent to Langfuse
 
 - A half-written last line is ignored when reading and removed when reopening.
   Damage anywhere else is an error.
@@ -132,26 +172,26 @@ Ink (`src/ui/`). `index.ts` connects them. On 2026-12-29 it fixed a bug
 in a small demo repo with the real model. Ctrl-C once and twice, the cost limit and
 both hooks were also checked for real. On 2026-12-30 resume was too, after `kill -9` and
 after Ctrl-C with both answers. The terminal UI was checked for real the same day, with a
-full session, Ctrl-C once and twice, `--resume` and `--plain`.
+full session, Ctrl-C once and twice, `--resume` and `--plain`. Traces (`src/trace.ts`,
+`src/trace-export.ts`) were checked against Langfuse with a real 41-turn session: all 139
+spans, the tokens and the cost matched.
 
 Run it from this folder, so that `.env` is loaded:
 
     bun index.ts [--repo <folder>] [--max-cost <usd>] [--plain] "<task>"
     bun index.ts [--repo <folder>] [--max-cost <usd>] [--plain] --resume [session-id]
     bun index.ts [--repo <folder>] --pr <session-id>
+    bun index.ts [--repo <folder>] --trace <session-id>
 
 ## Next
 
 In priority order:
 
-1. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
-   to Langfuse. Saved events have no timestamps yet.
-2. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
+1. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
    turns and cost. Results go in `eval/results.jsonl`.
-3. The `tree_sitter_symbols` tool.
-4. Safety tests: try to escape the sandbox and to get past the delete guard.
-5. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
+2. The `tree_sitter_symbols` tool.
+3. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
    and `SessionEnd` exist but do nothing yet.
-6. Diff preview for edits.
-7. Startup in under 2 seconds.
-8. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.
+4. Diff preview for edits.
+5. Startup in under 2 seconds.
+6. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.
