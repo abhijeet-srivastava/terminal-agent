@@ -69,6 +69,7 @@ test("streams text, then usage with the cost, then completed", async () => {
     {
       type: "usage_changed",
       inputTokens: 1_000_000,
+      cachedInputTokens: 400_000,
       outputTokens: 1_000_000,
       // 0.6M at $0.048 + 0.4M cached at $0.0045 + 1M output at $0.288
       costUsd: expect.closeTo(0.0288 + 0.0018 + 0.288, 10),

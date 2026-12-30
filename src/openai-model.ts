@@ -18,10 +18,14 @@ export const INFERWAY_QWEN: OpenAIModelConfig = {
 };
 
 export class OpenAIModel implements Model {
+  readonly name: string;
+
   constructor(
     private readonly config: OpenAIModelConfig,
     private readonly apiKey: string,
-  ) {}
+  ) {
+    this.name = config.model;
+  }
 
   async *stream(input: ModelInput): AsyncGenerator<ModelEvent> {
     const { signal } = input;
@@ -95,7 +99,7 @@ export class OpenAIModel implements Model {
         cached * price.cachedInput +
         outputTokens * price.output) /
       1_000_000;
-    return { type: "usage_changed", inputTokens, outputTokens, costUsd };
+    return { type: "usage_changed", inputTokens, cachedInputTokens: cached, outputTokens, costUsd };
   }
 }
 

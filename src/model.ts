@@ -21,6 +21,8 @@ export type ModelEvent =
         type: "usage_changed";
         inputTokens: number;
         outputTokens: number;
+        /** The part of inputTokens that was cached, if the provider said so. */
+        cachedInputTokens?: number;
         costUsd: number;
     }
     | {type: "completed" , "reason": "output_limit" | "tool_call" | "finished" }
@@ -28,5 +30,7 @@ export type ModelEvent =
     | {type: "error"; error: Error; retryable: boolean; retryAfterMs?: number };
 
 export interface Model {
+    /** Shown in traces. */
+    readonly name?: string;
     stream(input: ModelInput): AsyncIterable<ModelEvent>;
 }

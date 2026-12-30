@@ -1,12 +1,14 @@
 import { mkdir, open, readdir, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import type { EventLog } from "./agent";
-import type { AgentEvent } from "./events";
+import type { SavedEvent } from "./events";
 import type { SavedState, StateStore } from "./state";
 
 // Each session has a folder with two append-only files, one JSON value per line:
 //   events.jsonl   every saved event
 //   state.jsonl    one full state per save; the last line is the current one
+// and, once a trace was sent:
+//   traces.jsonl   which runs are already in Langfuse
 
 export type SessionStorage = {
   log: EventLog;
@@ -14,7 +16,7 @@ export type SessionStorage = {
   close(): Promise<void>;
 };
 
-export type LoadedSession = { events: AgentEvent[]; state: SavedState | null };
+export type LoadedSession = { events: SavedEvent[]; state: SavedState | null };
 
 /** Opens a session's files for appending, creating them if needed. */
 export async function openSessionStorage(
@@ -30,7 +32,7 @@ export async function openSessionStorage(
   const events = await JsonlFile.open(join(folder, "events.jsonl"));
   const states = await JsonlFile.open(join(folder, "state.jsonl"));
   return {
-    log: { append: (event) => events.append(event) },
+    log: { append: (event) => events.append({ ...event, time: new Date().toISOString() }) },
     state: { save: (state) => states.append(state) },
     close: async () => {
       await events.close();
@@ -42,9 +44,26 @@ export async function openSessionStorage(
 /** Reads a session back. A missing session has no events and no state. */
 export async function loadSession(root: string, sessionId: string): Promise<LoadedSession> {
   const folder = sessionFolder(root, sessionId);
-  const events = await readJsonl<AgentEvent>(join(folder, "events.jsonl"));
+  const events = await readJsonl<SavedEvent>(join(folder, "events.jsonl"));
   const states = await readJsonl<SavedState>(join(folder, "state.jsonl"));
   return { events, state: states.at(-1) ?? null };
+}
+
+type SentRun = { run: number };
+
+/** The numbers of the runs whose traces were already sent. */
+export async function loadSentRuns(root: string, sessionId: string): Promise<Set<number>> {
+  const sent = await readJsonl<SentRun>(join(sessionFolder(root, sessionId), "traces.jsonl"));
+  return new Set(sent.map(({ run }) => run));
+}
+
+export async function saveSentRun(root: string, sessionId: string, run: number): Promise<void> {
+  const file = await JsonlFile.open(join(sessionFolder(root, sessionId), "traces.jsonl"));
+  try {
+    await file.append({ run } satisfies SentRun);
+  } finally {
+    await file.close();
+  }
 }
 
 /** The IDs of all saved sessions, oldest first. */

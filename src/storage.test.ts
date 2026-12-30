@@ -18,6 +18,9 @@ const state = (n: number): SavedState => ({
   lastCommit: `commit-${n}`,
 });
 
+/** An event as it is read back, with the time it was saved. */
+const timed = (event: AgentEvent) => ({ ...event, time: expect.any(String) });
+
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "agent-storage-"));
 });
@@ -34,7 +37,10 @@ test("reads back events in order, and the latest state", async () => {
   await storage.close();
 
   expect(await loadSession(root, "session-1")).toEqual({
-    events: [turn(1), { type: "message", message: { role: "user", content: "a\nb é" } }],
+    events: [
+      timed(turn(1)),
+      timed({ type: "message", message: { role: "user", content: "a\nb é" } }),
+    ],
     state: state(2),
   });
 });
@@ -46,7 +52,7 @@ test("reopening adds to the files instead of replacing them", async () => {
     await storage.close();
   }
 
-  expect((await loadSession(root, "session-1")).events).toEqual([turn(1), turn(2)]);
+  expect((await loadSession(root, "session-1")).events).toEqual([timed(turn(1)), timed(turn(2))]);
 });
 
 test("a half-written last line is ignored, then removed on reopen", async () => {
@@ -57,12 +63,12 @@ test("a half-written last line is ignored, then removed on reopen", async () => 
   await appendFile(path("events.jsonl"), '{"type":"turn_st');
   await appendFile(path("state.jsonl"), '{"turn":2');
 
-  expect(await loadSession(root, "session-1")).toEqual({ events: [turn(1)], state: state(1) });
+  expect(await loadSession(root, "session-1")).toEqual({ events: [timed(turn(1))], state: state(1) });
 
   const second = await openSessionStorage(root, "session-1");
   await second.log.append(turn(2));
   await second.close();
-  expect((await loadSession(root, "session-1")).events).toEqual([turn(1), turn(2)]);
+  expect((await loadSession(root, "session-1")).events).toEqual([timed(turn(1)), timed(turn(2))]);
 });
 
 test("damage before the last line is reported", async () => {

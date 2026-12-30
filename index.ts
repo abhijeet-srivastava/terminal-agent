@@ -11,12 +11,14 @@ import { callText, resumeSummary, sessionListEntry } from "./src/resume-summary"
 import { lockSession } from "./src/session-lock";
 import type { SavedState } from "./src/state";
 import { listSessionIds, loadSession, openSessionStorage } from "./src/storage";
+import { langfuseConfig, sendSessionTraces } from "./src/trace-export";
 import { SYSTEM_PROMPT } from "./src/system-prompt";
 import { InkOutput } from "./src/ui/ink-output";
 
 const USAGE = `Usage: bun index.ts [options] "<task>"
        bun index.ts [options] --resume [session-id]
        bun index.ts [--repo <folder>] --pr <session-id>
+       bun index.ts [--repo <folder>] --trace <session-id>
 
   --repo <folder>    The git repo to work on (default: the current folder)
   --max-cost <usd>   Stop when the session has cost this much, including the cost
@@ -24,7 +26,8 @@ const USAGE = `Usage: bun index.ts [options] "<task>"
   --plain            Print plain text instead of the interactive screen. Pipes and CI
                      always get plain text
   --resume           Continue a session. Without an ID, list the ones you can resume
-  --pr               Push a session's branch and open a pull request on GitHub`;
+  --pr               Push a session's branch and open a pull request on GitHub
+  --trace            Send a session's traces to Langfuse, if they were not sent yet`;
 
 const EXIT_CODES = { completed: 0, failed: 1, cancelled: 130 };
 
@@ -56,6 +59,7 @@ async function main(): Promise<number> {
       repo: { type: "string", default: "." },
       resume: { type: "boolean", default: false },
       pr: { type: "boolean", default: false },
+      trace: { type: "boolean", default: false },
       plain: { type: "boolean", default: false },
       "max-cost": { type: "string", default: String(DEFAULT_LIMITS.maxCostUsd) },
     },
@@ -63,6 +67,12 @@ async function main(): Promise<number> {
   const task = positionals.join(" ").trim();
   const maxCostUsd = Number(values["max-cost"]);
   if (!(maxCostUsd > 0)) throw new Error(`Give a valid cost.\n\n${USAGE}`);
+  if (values.trace) {
+    if (values.resume || values.pr || positionals.length !== 1) {
+      throw new Error(`Give only a session ID with --trace.\n\n${USAGE}`);
+    }
+    return sendTracesLater(await findRepo(values.repo), task);
+  }
   if (values.pr) {
     if (values.resume || positionals.length !== 1) {
       throw new Error(`Give only a session ID with --pr.\n\n${USAGE}`);
@@ -166,6 +176,8 @@ async function main(): Promise<number> {
   // second Ctrl-C, the agent ignored it, so the sandbox still has to be removed.
   await cancelling;
   if (presses > 1) await sandbox.kill().catch(() => {});
+  // While still locked, so that --trace can't send the same run at the same time.
+  await sendSessionTraces(repo, sessionId, (message) => output.line(message));
   unlock?.();
   await closeSessionOutput();
 
@@ -314,6 +326,23 @@ function problemText(problem: Problem): string {
       return `This changes .github, where workflows can use the repo's secrets:\n${list(problem.paths)}`;
     case "own_commits":
       return `These commits of yours are not on GitHub's default branch yet:\n${list(problem.commits)}\nGet them onto that branch first, then run --pr again.`;
+  }
+}
+
+async function sendTracesLater(repo: string, sessionId: string): Promise<number> {
+  const config = langfuseConfig(process.env);
+  if ("missing" in config) throw new Error(`Add ${config.missing.join(" and ")} to .env first.`);
+  if (!(await listSessionIds(repo)).includes(sessionId)) {
+    throw new Error(`There is no session ${sessionId} in ${repo}.`);
+  }
+  const unlock = lockSession(repo, sessionId);
+  if (!unlock) throw new Error(`Session ${sessionId} is still running.`);
+  try {
+    const { sent, failed } = await sendSessionTraces(repo, sessionId, (message) => output.line(message));
+    output.line(`Traces sent: ${sent}.`);
+    return failed ? 1 : 0;
+  } finally {
+    unlock();
   }
 }
 

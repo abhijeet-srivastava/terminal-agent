@@ -25,5 +25,25 @@ export type AgentEvent =
     // cutOff: the output limit cut this reply short, so it is not a final answer.
     | {type:"message"; message:Message; cutOff?: true}
 
+/** Tokens and cost of a single model call, unlike the running totals in usage_changed. */
+export type CallUsage = {
+    inputTokens: number;
+    /** The part of inputTokens the provider had cached, if it said so. */
+    cachedInputTokens?: number;
+    outputTokens: number;
+    costUsd: number;
+};
 
+/** Saved only for traces. The UI never sees these, and resume ignores them. */
+export type TraceEvent =
+    // The first event of every run, new or resumed.
+    | { type: "run_started" }
+    | { type: "model_call_started"; purpose: "reply" | "summary"; model?: string }
+    // Missing if the call was cancelled or the program crashed.
+    | { type: "model_call_ended"; ok: true; cutOff: boolean; usage?: CallUsage }
+    | { type: "model_call_ended"; ok: false; error: string; usage?: CallUsage }
+    // Such a call has no tool_start, because it never ran.
+    | { type: "tool_not_run"; id: string; name: string; input: unknown; reason: "blocked" | "declined" };
 
+/** One line of events.jsonl. Sessions saved before traces existed have no times. */
+export type SavedEvent = (AgentEvent | TraceEvent) & { time?: string };

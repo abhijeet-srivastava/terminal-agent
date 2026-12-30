@@ -1,4 +1,4 @@
-import type { AgentEvent, TODO } from "./events";
+import type { AgentEvent, SavedEvent, TODO } from "./events";
 import type { Message } from "./message";
 import { parsePlan, updatePlanTool } from "./plan";
 import type { ToolCall } from "./tools";
@@ -35,7 +35,7 @@ export type RestoredSession = {
 };
 
 /** Rebuilds a session from events.jsonl, or returns null if it has no task yet. */
-export function restoreSession(events: AgentEvent[]): RestoredSession | null {
+export function restoreSession(events: SavedEvent[]): RestoredSession | null {
   let messages: Message[] = [];
   let plan: TODO[] = [];
   let turnsDone = 0;

@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentEvent, TODO } from "./events";
+import type { AgentEvent, CallUsage, SavedEvent, TODO, TraceEvent } from "./events";
 import type { Hooks, PreToolUseDecision } from "./hooks";
 import type { Message } from "./message";
 import type { Model, ModelInput } from "./model";
@@ -39,7 +39,7 @@ export const interruptedPolicies: InterruptedPolicies = {
 
 /** Append-only log behind events.jsonl. */
 export interface EventLog {
-  append(event: AgentEvent): Promise<void>;
+  append(event: SavedEvent): Promise<void>;
 }
 
 export type AgentDeps = {
@@ -82,13 +82,14 @@ export type TurnResult =
   | { next: "failed"; reason: string };
 
 type StreamOutcome =
-  | { ok: true; reply: ModelReply }
+  | { ok: true; reply: ModelReply; usage?: CallUsage }
   | {
       ok: false;
       error: Error;
       retryable: boolean;
       retryAfterMs?: number;
       textShown: boolean;
+      usage?: CallUsage;
     };
 
 export type LimitCheck =
@@ -156,6 +157,7 @@ export class Agent {
       this.abort.signal.throwIfAborted();
       // Saves the sandbox's ID, so even a crash in the first turn can be resumed.
       await this.saveState();
+      await this.recordForTrace({ type: "run_started" });
       const { sessionId, repo } = this.deps;
       await this.deps.hooks.sessionStart({ sessionId, repo, task });
 
@@ -205,6 +207,7 @@ export class Agent {
       if (started && this.deps.interruptedPolicies[call.name] !== "rerun") {
         yield* this.finishToolCall(call, { ok: false, output: INTERRUPTED_NOTICE });
       } else if (!started && !runStoppedCalls) {
+        await this.recordForTrace({ type: "tool_not_run", ...call, reason: "declined" });
         yield* this.finishToolCall(call, { ok: false, output: DECLINED_NOTICE });
       } else {
         yield* this.executeToolCall(call);
@@ -303,7 +306,7 @@ export class Agent {
         messages: [{ role: "user", content: JSON.stringify(this.messages.slice(0, cut)) }],
         tools: [],
       },
-      { showText: false },
+      { purpose: "summary" },
     );
 
     const summary =
@@ -327,7 +330,7 @@ export class Agent {
         messages: [...this.messages],
         tools: this.tools,
       },
-      { showText: true },
+      { purpose: "reply" },
     );
     yield* this.addMessage(reply.message, reply.cutOff);
     if (reply.cutOff) yield* this.addMessage({ role: "user", content: CUT_OFF_NOTICE });
@@ -337,10 +340,21 @@ export class Agent {
   /** Gets one complete reply, retrying temporary failures. */
   private async *requestReply(
     input: Omit<ModelInput, "signal">,
-    options: { showText: boolean },
+    options: { purpose: "reply" | "summary" },
   ): AsyncGenerator<AgentEvent, ModelReply> {
     for (let attempt = 0; ; attempt++) {
-      const outcome = yield* this.streamReply(input, options);
+      await this.recordForTrace({
+        type: "model_call_started",
+        purpose: options.purpose,
+        model: this.deps.model.name,
+      });
+      const outcome = yield* this.streamReply(input, { showText: options.purpose === "reply" });
+      const { usage } = outcome;
+      await this.recordForTrace(
+        outcome.ok
+          ? { type: "model_call_ended", ok: true, cutOff: outcome.reply.cutOff, usage }
+          : { type: "model_call_ended", ok: false, error: outcome.error.message, usage },
+      );
       if (outcome.ok) return outcome.reply;
 
       // A failed reply is never saved, so the retry starts from a clean history.
@@ -368,6 +382,7 @@ export class Agent {
     signal.throwIfAborted();
 
     let text = "";
+    let callUsage: CallUsage | undefined;
     const toolCalls: ToolCall[] = [];
     const stream = this.deps.model.stream({ ...input, signal });
 
@@ -386,6 +401,8 @@ export class Agent {
           toolCalls.push({ id: event.id, name: event.name, input: event.input });
           break;
         case "usage_changed": {
+          const { type: _, ...rest } = event;
+          callUsage = rest;
           // Totals add up across calls, and failed attempts cost money too.
           this.totalInputTokens += event.inputTokens;
           this.totalOutputTokens += event.outputTokens;
@@ -407,6 +424,7 @@ export class Agent {
           const cutOff = event.reason === "output_limit";
           return {
             ok: true,
+            usage: callUsage,
             reply: {
               cutOff,
               message: {
@@ -424,6 +442,7 @@ export class Agent {
             error: event.error,
             retryable: event.retryable,
             retryAfterMs: event.retryAfterMs,
+            usage: callUsage,
             textShown: showText && text !== "",
           };
       }
@@ -434,6 +453,7 @@ export class Agent {
       ok: false,
       error: new Error("The model's reply ended before it was complete"),
       retryable: true,
+      usage: callUsage,
       textShown: showText && text !== "",
     };
   }
@@ -458,6 +478,7 @@ export class Agent {
 
     if (decision.decision === "blocked") {
       // No tool_start: it means "this may have run", and this call never did.
+      await this.recordForTrace({ type: "tool_not_run", ...call, reason: "blocked" });
       result = { ok: false, output: `Tool call blocked: ${decision.reason}` };
     } else {
       const started: AgentEvent = {
@@ -659,6 +680,11 @@ export class Agent {
         throw new Error(`Unknown agent event: ${String(exhaustive)}`);
       }
     }
+  }
+
+  /** Saves a detail that only traces need. */
+  private async recordForTrace(event: TraceEvent): Promise<void> {
+    await this.deps.log.append(event);
   }
 
   /** Called by the UI on each Ctrl-C. */

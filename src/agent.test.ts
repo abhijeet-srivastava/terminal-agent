@@ -238,7 +238,7 @@ describe("Agent.executeToolCall", () => {
     });
 
     expect(run.toolRuns()).toBe(0);
-    expect(types(run.saved)).toEqual(["message"]);
+    expect(types(run.saved) as string[]).toEqual(["tool_not_run", "message"]);
     expect(run.agent.messages).toEqual([
       {
         role: "tool",
@@ -343,7 +343,12 @@ describe("Agent.callModel", () => {
     };
     expect(reply).toEqual({ message, cutOff: false });
     expect(agent.messages).toEqual([message]);
-    expect(saved.map((event) => event.type)).toEqual(["usage_changed", "message"]);
+    expect(saved.map((event) => event.type as string)).toEqual([
+      "model_call_started",
+      "usage_changed",
+      "model_call_ended",
+      "message",
+    ]);
     expect(yielded.map((event) => event.type)).toEqual([
       "reply_text_piece",
       "reply_text_piece",
