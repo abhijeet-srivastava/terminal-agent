@@ -67,6 +67,16 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
   files are never touched, and rewritten history is refused.
 - The sandbox is killed after success or a second Ctrl-C, and otherwise kept.
 
+## Pull requests
+
+- After a completed session with changes, show a preview and ask. `--pr <session-id>`
+  does the same later, without needing the sandbox. Only completed sessions can have one.
+- Uses my own `gh` login, not a GitHub App with a token for one repo as in the lesson.
+- Every commit is checked, not only the final files. A known key format blocks. My own
+  commits that aren't on the default branch block. Changes to `.github` need an extra yes.
+- Push only the checked commit to `agent/<session-id>`, never with force.
+- Model text is untrusted: hide keys, and defuse mentions and "closes #12".
+
 ## Resume and crash recovery
 
     .agent/<session-id>/       append-only files, one JSON value per line
@@ -99,7 +109,7 @@ Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
 (`src/openai-model.ts`) and the Docker sandbox (`src/docker-sandbox.ts` on my Mac,
 `sandbox/` inside the container), the hooks (`src/default-hooks.ts`) and plain text
 output (`src/plain-output.ts`), and resume (`src/restore.ts`, `src/session-lock.ts`,
-`src/resume-summary.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
+`src/resume-summary.ts`) and pull requests (`src/pull-request.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
 in a small demo repo with the real model. Ctrl-C once and twice, the cost limit and
 both hooks were also checked for real. On 2026-12-30 resume was too, after `kill -9` and
 after Ctrl-C with both answers.
@@ -108,21 +118,21 @@ Run it from this folder, so that `.env` is loaded:
 
     bun index.ts [--repo <folder>] [--max-cost <usd>] "<task>"
     bun index.ts [--repo <folder>] [--max-cost <usd>] --resume [session-id]
+    bun index.ts [--repo <folder>] --pr <session-id>
 
 ## Next
 
 In priority order:
 
-1. Push and open the PR from my machine.
-2. Terminal UI with Ink.
-3. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
+1. Terminal UI with Ink.
+2. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
    to Langfuse. Saved events have no timestamps yet.
-4. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
+3. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
    turns and cost. Results go in `eval/results.jsonl`.
-5. The `tree_sitter_symbols` tool.
-6. Safety tests: try to escape the sandbox and to get past the delete guard.
-7. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
+4. The `tree_sitter_symbols` tool.
+5. Safety tests: try to escape the sandbox and to get past the delete guard.
+6. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
    and `SessionEnd` exist but do nothing yet.
-8. Diff preview for edits.
-9. Startup in under 2 seconds.
-10. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.
+7. Diff preview for edits.
+8. Startup in under 2 seconds.
+9. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.

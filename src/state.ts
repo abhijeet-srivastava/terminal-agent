@@ -7,6 +7,8 @@ export type SavedState = {
   plan: TODO[];
   sandboxId: string;
   branch: string;
+  /** The commit the agent started from. Missing in sessions saved before 2026-12-30. */
+  baseCommit?: string;
   lastCommit: string | null;
 };
 

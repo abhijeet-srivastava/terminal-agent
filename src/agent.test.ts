@@ -549,6 +549,7 @@ describe("Agent.runTurn", () => {
         plan: [],
         sandboxId: "sandbox-1",
         branch: "agent/1",
+        baseCommit: "base",
         lastCommit: "abc",
       },
     ]);

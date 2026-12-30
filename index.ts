@@ -4,7 +4,8 @@ import { Agent, DEFAULT_LIMITS, interruptedPolicies } from "./src/agent";
 import { createHooks } from "./src/default-hooks";
 import { DockerSandboxProvider } from "./src/docker-sandbox";
 import { INFERWAY_QWEN, OpenAIModel } from "./src/openai-model";
-import { PlainOutput } from "./src/plain-output";
+import { PlainOutput, printable } from "./src/plain-output";
+import { canConfirm, type Problem, preparePullRequest, publishPullRequest } from "./src/pull-request";
 import { type RestoredSession, restoreSession } from "./src/restore";
 import { callText, resumeSummary, sessionListEntry } from "./src/resume-summary";
 import { lockSession } from "./src/session-lock";
@@ -14,11 +15,13 @@ import { SYSTEM_PROMPT } from "./src/system-prompt";
 
 const USAGE = `Usage: bun index.ts [options] "<task>"
        bun index.ts [options] --resume [session-id]
+       bun index.ts [--repo <folder>] --pr <session-id>
 
   --repo <folder>    The git repo to work on (default: the current folder)
   --max-cost <usd>   Stop when the session has cost this much, including the cost
                      before a resume (default: ${DEFAULT_LIMITS.maxCostUsd})
-  --resume           Continue a session. Without an ID, list the ones you can resume`;
+  --resume           Continue a session. Without an ID, list the ones you can resume
+  --pr               Push a session's branch and open a pull request on GitHub`;
 
 const EXIT_CODES = { completed: 0, failed: 1, cancelled: 130 };
 
@@ -38,12 +41,20 @@ async function main(): Promise<number> {
     options: {
       repo: { type: "string", default: "." },
       resume: { type: "boolean", default: false },
+      pr: { type: "boolean", default: false },
       "max-cost": { type: "string", default: String(DEFAULT_LIMITS.maxCostUsd) },
     },
   });
   const task = positionals.join(" ").trim();
   const maxCostUsd = Number(values["max-cost"]);
   if (!(maxCostUsd > 0)) throw new Error(`Give a valid cost.\n\n${USAGE}`);
+  if (values.pr) {
+    if (values.resume || positionals.length !== 1) {
+      throw new Error(`Give only a session ID with --pr.\n\n${USAGE}`);
+    }
+    await openPullRequest(await findRepo(values.repo), task);
+    return 0;
+  }
   if (values.resume ? positionals.length > 1 : task === "") {
     const problem = values.resume ? "Give only a session ID with --resume." : "Give a task.";
     throw new Error(`${problem}\n\n${USAGE}`);
@@ -143,7 +154,22 @@ async function main(): Promise<number> {
     output.line(`  bun index.ts --repo "${repo}" --resume ${sessionId}`);
     output.line(`To remove the sandbox instead: docker rm --force ${id.slice(0, 12)}`);
   }
+  // The session is over, so from here Ctrl-C simply quits.
+  process.removeAllListeners("SIGINT");
+  if (outcome === "completed" && process.stdin.isTTY && (await branchExists(repo, branch))) {
+    await offerPullRequest(repo, sessionId);
+  }
   return EXIT_CODES[outcome];
+}
+
+/** Asks about a pull request. The session has succeeded, whatever happens here. */
+async function offerPullRequest(repo: string, sessionId: string): Promise<void> {
+  try {
+    if (await openPullRequest(repo, sessionId)) return;
+  } catch (error) {
+    output.line(`No pull request was opened: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  output.line(`To open one later: bun index.ts --repo "${repo}" --pr ${sessionId}`);
 }
 
 type PreparedResume = {
@@ -193,13 +219,73 @@ async function askAboutStoppedCalls(session: RestoredSession): Promise<boolean> 
 
   output.line("\nYou stopped the session before these tool calls ran:");
   for (const { call } of neverRan) output.line(`  > ${callText(call)}`);
+  return confirm("Run them now? If not, the agent is told you declined.");
+}
+
+/** Asks a yes or no question. Anything but yes means no. */
+async function confirm(question: string): Promise<boolean> {
   // Not in terminal mode, so that Ctrl-C still quits.
   const terminal = createInterface({ input: process.stdin, output: process.stdout, terminal: false });
   try {
-    const answer = await terminal.question("Run them now? If not, the agent is told you declined. [y/N] ");
+    const answer = await terminal.question(`${question} [y/N] `);
     return /^y(es)?$/i.test(answer.trim());
   } finally {
     terminal.close();
+  }
+}
+
+/**
+ * Shows what would be published, and publishes it only if the user agrees.
+ * Returns whether the pull request is open.
+ */
+async function openPullRequest(repo: string, sessionId: string): Promise<boolean> {
+  if (!(await listSessionIds(repo)).includes(sessionId)) {
+    throw new Error(`There is no session ${sessionId} in ${repo}.`);
+  }
+  const unlock = lockSession(repo, sessionId);
+  if (!unlock) throw new Error(`Session ${sessionId} is still running.`);
+  try {
+    const { events, state } = await loadSession(repo, sessionId);
+    const session = restoreSession(events);
+    if (!session || !state) throw new Error(`Session ${sessionId} stopped before it saved anything.`);
+
+    if (session.lastEnd?.outcome !== "completed") {
+      throw new Error(
+        `Session ${sessionId} was not completed, so it can't have a pull request. ` +
+          "Continue it with --resume first.",
+      );
+    }
+    const pr = await preparePullRequest({ repo, session, state });
+    if (!pr) {
+      output.line("There are no changes to open a pull request for.");
+      return false;
+    }
+
+    output.line(`\nPull request for ${pr.repoName}: ${pr.branch} -> ${pr.base}`);
+    output.line(`Title: ${printable(pr.title)}\n\n${printable(pr.body)}\n`);
+    for (const problem of pr.problems) output.line(`${problemText(problem)}\n`);
+    if (!pr.problems.every(canConfirm)) throw new Error("Nothing was pushed because of the problems above.");
+    if (!process.stdin.isTTY) throw new Error("Run this in a terminal, so you can confirm the pull request.");
+    if (pr.problems.length > 0 && !(await confirm("Are these .github changes OK to publish?"))) return false;
+    if (!(await confirm("Push the branch and open this pull request?"))) return false;
+
+    const { url, created } = await publishPullRequest(repo, pr);
+    output.line(`${created ? "Opened the pull request" : "The pull request is already open"}: ${url}`);
+    return true;
+  } finally {
+    unlock();
+  }
+}
+
+function problemText(problem: Problem): string {
+  const list = (items: string[]) => items.map((item) => `  ${printable(item)}`).join("\n");
+  switch (problem.type) {
+    case "secrets":
+      return `These commits add something that looks like a key:\n${list(problem.places)}\nIf they are not real keys, check them and push the branch yourself.`;
+    case "github_folder":
+      return `This changes .github, where workflows can use the repo's secrets:\n${list(problem.paths)}`;
+    case "own_commits":
+      return `These commits of yours are not on GitHub's default branch yet:\n${list(problem.commits)}\nGet them onto that branch first, then run --pr again.`;
   }
 }
 

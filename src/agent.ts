@@ -281,6 +281,7 @@ export class Agent {
       plan: this.plan,
       sandboxId: this.sandbox.info.id,
       branch: this.sandbox.info.branch,
+      baseCommit: this.sandbox.info.baseCommit,
       lastCommit: this.lastCommit,
     });
   }
