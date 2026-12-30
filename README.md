@@ -217,8 +217,7 @@ variable, or a constant in the source.
 | System prompt                              | `SYSTEM_PROMPT` in `src/system-prompt.ts` | Edit the string.                                                                              |
 | Safety checks                              | `createHooks` in `src/default-hooks.ts`   | Add or replace hook functions.                                                                |
 
-The default model is `qwen/qwen4-35b-a3b-uncensored` on Inferway
-(<https://inferway.ai/docs>). The sandbox starts from `bun.lock` if it is
+The default model is `qwen/qwen4-35b` on Inferway. The sandbox starts from `bun.lock` if it is
 committed, so it runs one `bun install --frozen-lockfile --ignore-scripts` while
 online and is then cut off for good; a repository with no lockfile is never
 online.
