@@ -4,7 +4,7 @@ import { Agent, DEFAULT_LIMITS, interruptedPolicies } from "./src/agent";
 import { createHooks } from "./src/default-hooks";
 import { DockerSandboxProvider } from "./src/docker-sandbox";
 import { INFERWAY_QWEN, OpenAIModel } from "./src/openai-model";
-import { PlainOutput, printable } from "./src/plain-output";
+import { type Output, PlainOutput, printable } from "./src/plain-output";
 import { canConfirm, type Problem, preparePullRequest, publishPullRequest } from "./src/pull-request";
 import { type RestoredSession, restoreSession } from "./src/restore";
 import { callText, resumeSummary, sessionListEntry } from "./src/resume-summary";
@@ -12,6 +12,7 @@ import { lockSession } from "./src/session-lock";
 import type { SavedState } from "./src/state";
 import { listSessionIds, loadSession, openSessionStorage } from "./src/storage";
 import { SYSTEM_PROMPT } from "./src/system-prompt";
+import { InkOutput } from "./src/ui/ink-output";
 
 const USAGE = `Usage: bun index.ts [options] "<task>"
        bun index.ts [options] --resume [session-id]
@@ -20,18 +21,31 @@ const USAGE = `Usage: bun index.ts [options] "<task>"
   --repo <folder>    The git repo to work on (default: the current folder)
   --max-cost <usd>   Stop when the session has cost this much, including the cost
                      before a resume (default: ${DEFAULT_LIMITS.maxCostUsd})
+  --plain            Print plain text instead of the interactive screen. Pipes and CI
+                     always get plain text
   --resume           Continue a session. Without an ID, list the ones you can resume
   --pr               Push a session's branch and open a pull request on GitHub`;
 
 const EXIT_CODES = { completed: 0, failed: 1, cancelled: 130 };
 
-const output = new PlainOutput((text) => process.stdout.write(text));
+const plainOutput = new PlainOutput((text) => process.stdout.write(text));
+/** Ink while a session runs in a terminal, and plain text the rest of the time. */
+let output: Output = plainOutput;
 
+let exitCode = 1;
 try {
-  process.exit(await main());
+  exitCode = await main();
 } catch (error) {
+  await closeSessionOutput();
   output.line(`Error: ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
+}
+await closeSessionOutput();
+process.exit(exitCode);
+
+async function closeSessionOutput(): Promise<void> {
+  const open = output;
+  output = plainOutput;
+  await open.close();
 }
 
 async function main(): Promise<number> {
@@ -42,6 +56,7 @@ async function main(): Promise<number> {
       repo: { type: "string", default: "." },
       resume: { type: "boolean", default: false },
       pr: { type: "boolean", default: false },
+      plain: { type: "boolean", default: false },
       "max-cost": { type: "string", default: String(DEFAULT_LIMITS.maxCostUsd) },
     },
   });
@@ -74,7 +89,7 @@ async function main(): Promise<number> {
   let agent: Agent | undefined;
   let presses = 0;
   let cancelling: Promise<void> | undefined;
-  process.on("SIGINT", () => {
+  const onCtrlC = () => {
     presses++;
     if (presses > (agent ? 2 : 1)) process.exit(EXIT_CODES.cancelled);
     if (!agent) {
@@ -89,7 +104,19 @@ async function main(): Promise<number> {
     cancelling = agent.cancel().catch((error) => {
       output.line(`Could not kill the sandbox: ${error}`);
     });
-  });
+  };
+  // For plain output, and for a signal sent by another program. Ink calls onCtrlC itself.
+  process.on("SIGINT", onCtrlC);
+
+  const limits = { ...DEFAULT_LIMITS, maxCostUsd };
+  if (!values.plain && process.stdout.isTTY && !process.env.CI) {
+    const saved = resumed?.session;
+    output = new InkOutput(
+      limits,
+      onCtrlC,
+      saved && { plan: saved.plan, contextTokens: saved.contextTokens, costUsd: saved.totalCostUsd },
+    );
+  }
 
   output.line(resumed ? "\nReconnecting to the sandbox." : `Session ${sessionId}\nStarting the sandbox.`);
   const sandboxProvider = new DockerSandboxProvider(repo, (message) => output.line(message));
@@ -118,7 +145,7 @@ async function main(): Promise<number> {
     log: storage.log,
     state: storage.state,
     systemPrompt: SYSTEM_PROMPT,
-    limits: { ...DEFAULT_LIMITS, maxCostUsd },
+    limits,
     interruptedPolicies,
     hooks: createHooks(sandbox.info.worktreepath),
   });
@@ -140,6 +167,7 @@ async function main(): Promise<number> {
   await cancelling;
   if (presses > 1) await sandbox.kill().catch(() => {});
   unlock?.();
+  await closeSessionOutput();
 
   const { id, branch, baseCommit } = sandbox.info;
   if (await branchExists(repo, branch)) {

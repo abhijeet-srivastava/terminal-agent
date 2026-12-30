@@ -5,8 +5,17 @@ const LINE_LENGTH_SHOWN = 160;
 
 export const PLAN_MARKS = { pending: "[ ]", in_progress: "[>]", done: "[x]" };
 
-/** Shows a session as plain text. The Ink interface will replace it. */
-export class PlainOutput {
+/** Where a session is shown. */
+export interface Output {
+  show(event: AgentEvent): void;
+  /** Prints a whole line from the program itself. */
+  line(text: string): void;
+  /** Must be called before anything else writes to the terminal. */
+  close(): Promise<void>;
+}
+
+/** Shows a session as plain text, for pipes and CI, and outside a session. */
+export class PlainOutput implements Output {
   private midLine = false;
   private costUsd = 0;
   /** Call names of starts already shown, so a blocked call isn't named twice. */
@@ -31,13 +40,13 @@ export class PlainOutput {
         break;
       case "tool_start":
         this.shownCalls.add(event.id);
-        this.line(`> ${this.toolText(event.name, event.input)}`);
+        this.line(`> ${toolText(event.name, event.input)}`);
         break;
       case "tool_end": {
-        if (!this.shownCalls.has(event.id)) this.line(`> ${this.toolText(event.name, null)}`);
+        if (!this.shownCalls.has(event.id)) this.line(`> ${toolText(event.name, null)}`);
         this.shownCalls.delete(event.id);
         const lines = printable(event.result.output).trimEnd().split("\n");
-        this.line(`  ${event.result.ok ? "ok" : "FAILED"} (${event.name})`);
+        this.line(`  ${event.result.ok ? "ok" : "FAILED"} (${printable(event.name)})`);
         for (const line of lines.slice(0, OUTPUT_LINES_SHOWN)) this.line(`  | ${shorten(line)}`);
         const more = lines.length - OUTPUT_LINES_SHOWN;
         if (more > 0) this.line(`  | ... ${more} more lines`);
@@ -79,11 +88,14 @@ export class PlainOutput {
     this.midLine = false;
   }
 
-  /** Shows a tool by name and input. The input may be unknown for blocked calls. */
-  private toolText(name: string, input: unknown): string {
-    const text = input === null ? "" : shorten(printable(JSON.stringify(input) ?? ""));
-    return text === "" ? name : `${name} ${text}`;
-  }
+  async close(): Promise<void> {}
+}
+
+/** Shows a tool by name and input. The input may be unknown for blocked calls. */
+export function toolText(name: string, input: unknown): string {
+  const text = input === null ? "" : shorten(printable(JSON.stringify(input) ?? ""));
+  // The model chooses the name too, and it may not be a real tool.
+  return text === "" ? printable(name) : `${printable(name)} ${text}`;
 }
 
 /** Removes control characters, so untrusted output can't control the terminal. */

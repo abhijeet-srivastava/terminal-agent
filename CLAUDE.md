@@ -67,6 +67,24 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
   files are never touched, and rewritten history is refused.
 - The sandbox is killed after success or a second Ctrl-C, and otherwise kept.
 
+## Terminal UI
+
+- Finished output is normal terminal text. Only the reply line being written, the plan,
+  the running tool and the budget are redrawn, at the bottom. The lesson puts the plan at
+  the top, but that needs a full-screen app, which loses normal scrolling.
+- `src/ui/state.ts` holds the logic as a pure function. The components only draw.
+- A discarded reply stays on screen, with a notice to ignore it.
+- Successful `read_file`, `ripgrep` and `update_plan`: one line. Other successes: the last
+  8 lines. Failures: the last 20 lines.
+- Plan: up to 8 items around the current one. The arrow keys scroll it, until the agent
+  moves to another item. Without room for 3 items, only the current one is shown. The
+  scroll bar can't be dragged, because mouse capture would break scrolling and selecting.
+- Budget: yellow from 70%, red from 90%. Context turns yellow at 150k instead.
+- Reading keys turns off the terminal's Ctrl-C signal, so Ink passes Ctrl-C to the same
+  handler in `index.ts`.
+- Questions are asked in plain text, before Ink starts or after it closes.
+- `--plain`, pipes and `CI` get plain text instead.
+
 ## Pull requests
 
 - After a completed session with changes, show a preview and ask. `--pr <session-id>`
@@ -109,30 +127,31 @@ Done, with tests: the `Agent` class (`src/agent.ts`), the plan tool
 (`src/openai-model.ts`) and the Docker sandbox (`src/docker-sandbox.ts` on my Mac,
 `sandbox/` inside the container), the hooks (`src/default-hooks.ts`) and plain text
 output (`src/plain-output.ts`), and resume (`src/restore.ts`, `src/session-lock.ts`,
-`src/resume-summary.ts`) and pull requests (`src/pull-request.ts`). `index.ts` connects them. On 2026-12-29 it fixed a bug
+`src/resume-summary.ts`), pull requests (`src/pull-request.ts`) and the terminal UI with
+Ink (`src/ui/`). `index.ts` connects them. On 2026-12-29 it fixed a bug
 in a small demo repo with the real model. Ctrl-C once and twice, the cost limit and
 both hooks were also checked for real. On 2026-12-30 resume was too, after `kill -9` and
-after Ctrl-C with both answers.
+after Ctrl-C with both answers. The terminal UI was checked for real the same day, with a
+full session, Ctrl-C once and twice, `--resume` and `--plain`.
 
 Run it from this folder, so that `.env` is loaded:
 
-    bun index.ts [--repo <folder>] [--max-cost <usd>] "<task>"
-    bun index.ts [--repo <folder>] [--max-cost <usd>] --resume [session-id]
+    bun index.ts [--repo <folder>] [--max-cost <usd>] [--plain] "<task>"
+    bun index.ts [--repo <folder>] [--max-cost <usd>] [--plain] --resume [session-id]
     bun index.ts [--repo <folder>] --pr <session-id>
 
 ## Next
 
 In priority order:
 
-1. Terminal UI with Ink.
-2. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
+1. Traces: OpenTelemetry spans for every tool call, with tokens and cost per turn, sent
    to Langfuse. Saved events have no timestamps yet.
-3. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
+2. Benchmark: 30 SWE-bench Pro Python tasks against mini-swe-agent, comparing pass rate,
    turns and cost. Results go in `eval/results.jsonl`.
-4. The `tree_sitter_symbols` tool.
-5. Safety tests: try to escape the sandbox and to get past the delete guard.
-6. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
+3. The `tree_sitter_symbols` tool.
+4. Safety tests: try to escape the sandbox and to get past the delete guard.
+5. Hooks: add `UserPromptSubmit`, `Notification`, `Stop` and `PreCompact`. `SessionStart`
    and `SessionEnd` exist but do nothing yet.
-7. Diff preview for edits.
-8. Startup in under 2 seconds.
-9. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.
+6. Diff preview for edits.
+7. Startup in under 2 seconds.
+8. The lesson's skill file, `outputs/skill-terminal-coding-agent.md`.

@@ -52,6 +52,13 @@ test("removes terminal control codes and shortens long output", () => {
   expect(text()).toContain("... 3 more lines");
 });
 
+test("removes terminal control codes from tool names", () => {
+  const { output, text } = capture();
+  output.show({ type: "tool_start", id: "1", name: "a\x1b[2J", input: {} });
+  output.show({ type: "tool_end", id: "1", name: "a\x1b[2J", result: { ok: true, output: "" } });
+  expect(text()).not.toContain("\x1b");
+});
+
 test("ends with the reason and the cost", () => {
   const { output, text } = capture();
   output.show({
