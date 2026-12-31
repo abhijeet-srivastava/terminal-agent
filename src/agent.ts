@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { CHARS_PER_TOKEN, clearOldResults } from "./clear-results";
 import type { AgentEvent, CallUsage, SavedEvent, TODO, TraceEvent } from "./events";
 import type { Hooks, PreToolUseDecision } from "./hooks";
 import type { Message } from "./message";
@@ -16,6 +17,12 @@ export type Limits = {
   /** Checked after each turn, so a single command can still go over it. */
   maxDiskBytes: number;
   summarizeAtTokens: number;
+  /** Old tool results are cleared from this context size on. */
+  clearResultsAtTokens: number;
+  /** Turns whose tool results are never cleared. */
+  clearResultsKeptTurns: number;
+  /** Each clearing breaks the provider's prompt cache once, so it must free this much. */
+  clearResultsMinFreedTokens: number;
   maxCostUsd: number;
   maxToolOutputTokens: number;
 };
@@ -26,6 +33,9 @@ export const DEFAULT_LIMITS: Limits = {
   maxContextTokens: 200_000,
   maxDiskBytes: 10_000_000_000,
   summarizeAtTokens: 150_000,
+  clearResultsAtTokens: 30_000,
+  clearResultsKeptTurns: 10,
+  clearResultsMinFreedTokens: 10_000,
   maxCostUsd: 0.5,
   maxToolOutputTokens: 4_000,
 };
@@ -252,7 +262,11 @@ export class Agent {
     await this.record(started);
     yield started;
 
-    if (limit.action === "summarize") yield* this.summarizeHistory();
+    yield* this.clearResults();
+    // Clearing may already have made enough room.
+    if (limit.action === "summarize" && this.contextTokens >= this.deps.limits.summarizeAtTokens) {
+      yield* this.summarizeHistory();
+    }
 
     const { message, cutOff } = yield* this.callModel();
     if (message.toolCalls.length === 0 && !cutOff) return { next: "completed" };
@@ -302,6 +316,25 @@ export class Agent {
       baseCommit: this.sandbox.info.baseCommit,
       lastCommit: this.lastCommit,
     });
+  }
+
+  /** Clears old tool results, if the context is large and enough would be freed. */
+  private async *clearResults(): AsyncGenerator<AgentEvent, void> {
+    const { clearResultsAtTokens, clearResultsKeptTurns, clearResultsMinFreedTokens } = this.deps.limits;
+    if (this.contextTokens < clearResultsAtTokens) return;
+    const turnStarts = this.messages.flatMap((m, i) => (m.role === "assistant" ? [i] : []));
+    const cut = turnStarts.at(-clearResultsKeptTurns);
+    if (cut === undefined) return;
+
+    const keptMessages = this.messages.length - cut;
+    const { messages, freedTokens } = clearOldResults(this.messages, keptMessages);
+    if (freedTokens < clearResultsMinFreedTokens) return;
+
+    const event: AgentEvent = { type: "tool_results_cleared", keptMessages };
+    await this.record(event);
+    this.messages = messages;
+    this.contextTokens = Math.max(0, this.contextTokens - freedTokens);
+    yield event;
   }
 
   /** Replaces everything between the task and the latest turns with a summary. */
@@ -689,6 +722,7 @@ export class Agent {
       case "tool_start":
       case "message":
       case "history_summarized":
+      case "tool_results_cleared":
         await this.deps.log.append(event);
         break;
       case "plan":
@@ -742,9 +776,6 @@ const DECLINED_NOTICE =
 async function sleep(ms: number, signal: AbortSignal): Promise<void> {
   await delay(ms, undefined, { signal });
 }
-
-/** Rough estimate; an exact count would need the model's tokenizer. */
-const CHARS_PER_TOKEN = 4;
 
 function truncationMarker(removedChars: number): string {
   return `\n[... ${removedChars} characters removed ...]\n`;

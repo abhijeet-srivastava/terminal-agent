@@ -38,7 +38,7 @@ https://aiengineeringfromscratch.com/learn/capstone-projects/terminal-native-cod
 
 ## Decisions
 
-One turn: check limits, save `turn_started`, summarize if needed, call the model,
+One turn: check limits, save `turn_started`, clear old results or summarize if needed, call the model,
 run each tool call, commit, save the state. One tool call: PreToolUse, save
 `tool_start`, run, PostToolUse, shorten, save the tool message.
 
@@ -53,7 +53,11 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 - Hide secrets before shortening, so none is cut in half and missed.
 - Model errors: retry 3 times (1s, 2s, 4s) if retryable, and discard partial text.
 - Reply cut off by the output limit: run none of its tools, ask it to continue.
-- Summarize at 150k tokens. Keep the task and the last 5 turns word for word.
+- From 30k context tokens, tool results older than 10 turns become a short note, if that
+  frees at least 10k tokens. Not every turn, because each clearing breaks the provider's
+  prompt cache, and cached input costs a tenth. Results under 200 characters stay.
+  `src/clear-results.ts` is shared with resume, so both get the same history.
+- Summarize at 150k tokens, if clearing didn't make enough room. Keep the task and the last 5 turns word for word.
 - Plan: the model sends the whole plan through `update_plan`, which runs on my
   machine.
 - The loop commits, not the model. The model's git tool has only status and diff.
@@ -137,8 +141,8 @@ run each tool call, commit, save the state. One tool call: PreToolUse, save
 
     .agent/<session-id>/       append-only files, one JSON value per line
       events.jsonl   turn_started, usage_changed, tool_start, message,
-                     history_summarized, session_ended, session_resumed, and the
-                     events for traces; each has a time
+                     history_summarized, tool_results_cleared, session_ended,
+                     session_resumed, and the events for traces; each has a time
       state.jsonl    turn, cost, plan, sandbox ID, branch, last commit;
                      the last line is the current state
       traces.jsonl   the runs already sent to Langfuse

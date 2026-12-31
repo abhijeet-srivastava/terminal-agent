@@ -1,3 +1,4 @@
+import { clearOldResults } from "./clear-results";
 import type { AgentEvent, SavedEvent, TODO } from "./events";
 import type { Message } from "./message";
 import { parsePlan, updatePlanTool } from "./plan";
@@ -87,6 +88,12 @@ export function restoreSession(events: SavedEvent[]): RestoredSession | null {
         ];
         // The last usage was for the summary call, not for the shorter history.
         usage = { ...usage, contextTokens: 0 };
+        break;
+      }
+      case "tool_results_cleared": {
+        const cleared = clearOldResults(messages, event.keptMessages);
+        messages = cleared.messages;
+        usage = { ...usage, contextTokens: Math.max(0, usage.contextTokens - cleared.freedTokens) };
         break;
       }
       case "session_ended":

@@ -20,6 +20,8 @@ export type AgentEvent =
     | { type: "plan"; items: TODO[] }
     // History is now: the task, this summary, then the last keptMessages messages.
     | { type: "history_summarized"; summary: string; keptMessages: number }
+    // Old tool results before the last keptMessages messages are now only a note.
+    | { type: "tool_results_cleared"; keptMessages: number }
     | { type: "tool_start"; id:string; name:string; input:unknown;}
     // Has the input too, because a call that never ran has no tool_start.
     | { type: "tool_end"; id:string; name:string; input:unknown; result:ToolResult;}

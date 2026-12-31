@@ -135,14 +135,20 @@ The loop stops itself rather than trusting the model to stop on time.
 | `maxTurns`            | 50      | Session fails.                                       |
 | `maxCostUsd`          | $0.50   | Session fails. Includes the cost of earlier resumes. |
 | `maxContextTokens`    | 200,000 | Session fails.                                       |
+| `clearResultsAtTokens` | 30,000 | Old tool results are replaced with a short note.     |
 | `summarizeAtTokens`   | 150,000 | Older history is summarized into one message first.  |
 | `maxToolOutputTokens` | 4,000   | Tool output is shortened, keeping its start and end. |
 | `maxDiskBytes`        | 10 GB   | Session fails. Checked after each turn's commit.     |
 
-All six are in `DEFAULT_LIMITS` in `src/agent.ts`. Only `--max-cost` is
+All of them are in `DEFAULT_LIMITS` in `src/agent.ts`. Only `--max-cost` is
 changeable from the command line.
 
-History is summarized by asking the model to condense everything between the
+Tool results are cleared only if they are older than the last ten turns and this
+frees at least 10,000 tokens, because each clearing breaks the provider's prompt
+cache once. The full results stay in `events.jsonl`. The model can run a tool again
+if it needs an old result.
+
+If that doesn't make enough room, history is summarized by asking the model to condense everything between the
 task and the last five turns; the task and those turns are kept word for word.
 Cutting only at turn boundaries keeps every tool result with the call it answers.
 
@@ -251,8 +257,8 @@ mode `0700`, files `0600`):
 
 ```
 events.jsonl   turn_started, usage_changed, tool_start, message,
-               history_summarized, session_ended, session_resumed, and a
-               few events used only for traces; each has a time
+               history_summarized, tool_results_cleared, session_ended,
+               session_resumed, and a few events used only for traces; each has a time
 state.jsonl    turn, cost, plan, sandbox ID, branch, base commit, last commit;
                the last complete line is the current state
 traces.jsonl   the runs already sent to Langfuse
@@ -508,6 +514,7 @@ src/
   docker-sandbox.ts     image build, container lifecycle, MCP over docker exec
   detached-transport.ts MCP transport in its own process group
   default-hooks.ts      the built-in safety hooks (command guard, secret hiding)
+  clear-results.ts      replaces old tool results with a note, live and on resume
   hooks.ts              the hook interface
   plan.ts               update_plan, which runs on the trusted side
   storage.ts            append-only session log and state

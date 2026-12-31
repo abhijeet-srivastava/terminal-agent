@@ -8,6 +8,7 @@ import {
   type TurnResult,
   interruptedPolicies,
 } from "./agent";
+import { CLEARED_NOTE } from "./clear-results";
 import type { AgentEvent } from "./events";
 import type { Hooks } from "./hooks";
 import type { Message } from "./message";
@@ -719,6 +720,88 @@ describe("Agent.runTurn", () => {
     });
     // The summary itself is not shown as a reply; only the real reply is.
     expect(yielded.filter((event) => event.type === "reply_text_piece")).toHaveLength(1);
+  });
+
+  describe("clearing old tool results", () => {
+    /** A session with this many turns, each with one tool result of this many characters. */
+    function withTurns(turns: number, chars: number, contextTokens: number) {
+      const test = setUp({ reply: finished });
+      for (let turn = 1; turn <= turns; turn++) {
+        const id = `call-${turn}`;
+        test.agent.messages.push(
+          { role: "assistant", content: `turn ${turn}`, toolCalls: [{ id, name: "git", input: {} }] },
+          { role: "tool", toolCallId: id, result: { ok: turn % 2 === 0, output: "x".repeat(chars) } },
+        );
+      }
+      test.agent.contextTokens = contextTokens;
+      const before = [...test.agent.messages];
+      // What restore.ts would read from disk: the history so far, then what is saved now.
+      const restored = () =>
+        restoreSession([
+          ...before.map((message): AgentEvent => ({ type: "message", message })),
+          ...test.saved,
+        ]);
+      return { ...test, before, restored };
+    }
+
+    test("keeps the last ten turns and matches a restored session", async () => {
+      const { agent, saved, inputs, before, restored } = withTurns(15, 10_000, 30_000);
+
+      const { yielded } = await drain(agent);
+
+      const event: AgentEvent = { type: "tool_results_cleared", keptMessages: 20 };
+      expect(saved).toContainEqual(event);
+      expect(yielded).toContainEqual(event);
+      const sent = inputs[0]!.messages;
+      expect(sent.slice(-20)).toEqual(before.slice(-20));
+      expect(sent.slice(0, -20)).toEqual(
+        before.slice(0, -20).map((message) =>
+          message.role === "tool"
+            ? { ...message, result: { ok: message.result.ok, output: CLEARED_NOTE } }
+            : message,
+        ),
+      );
+      expect(restored()?.messages).toEqual(agent.messages);
+    });
+
+    test("does nothing below the context size, or if too little is freed", async () => {
+      for (const { agent, saved, inputs, before } of [
+        withTurns(15, 10_000, 29_999),
+        withTurns(15, 7_000, 100_000),
+        withTurns(10, 16_000, 100_000),
+      ]) {
+        await drain(agent);
+        expect(inputs[0]?.messages).toEqual(before);
+        expect(saved.some(({ type }) => type === "tool_results_cleared")).toBe(false);
+      }
+    });
+
+    test("doesn't touch the history again until enough new results are old", async () => {
+      const { agent, saved, inputs } = withTurns(15, 10_000, 100_000);
+      await drain(agent);
+      agent.contextTokens = 100_000;
+      await drain(agent);
+
+      expect(inputs[1]!.messages.slice(0, inputs[0]!.messages.length)).toEqual(inputs[0]!.messages);
+      expect(saved.filter(({ type }) => type === "tool_results_cleared")).toHaveLength(1);
+    });
+
+    test("replaces a summary if it makes enough room", async () => {
+      const { agent, saved, inputs } = withTurns(15, 10_000, 150_000);
+      await drain(agent);
+      expect(inputs).toHaveLength(1);
+      expect(saved.some(({ type }) => type === "history_summarized")).toBe(false);
+    });
+
+    test("is followed by a summary if the context is still too large", async () => {
+      const { agent, saved, inputs, restored } = withTurns(15, 10_000, 199_000);
+      await drain(agent);
+      expect(inputs).toHaveLength(2);
+      const types = saved.map(({ type }) => type);
+      expect(types.indexOf("history_summarized")).toBeGreaterThan(types.indexOf("tool_results_cleared"));
+      expect(types).toContain("tool_results_cleared");
+      expect(restored()?.messages).toEqual(agent.messages);
+    });
   });
 });
 

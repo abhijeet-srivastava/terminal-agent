@@ -66,6 +66,9 @@ export class PlainOutput implements Output {
       case "history_summarized":
         this.line("[Older history was summarized to save space.]");
         break;
+      case "tool_results_cleared":
+        this.line("[Old tool results were cleared to save space.]");
+        break;
       case "usage_changed":
         this.costUsd = event.totalCostUsd;
         break;

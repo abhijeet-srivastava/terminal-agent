@@ -82,10 +82,12 @@ The whole session is an `AsyncGenerator<AgentEvent>`; the UI (`PlainOutput` in
 ### A turn
 
 1. `checkLimits`: turn ≥ 50, cost ≥ limit, or context ≥ 200k → **failed**;
-   context ≥ 150k → summarize first.
+   context ≥ 150k → summarize first, unless clearing makes enough room.
 2. Record + yield `turn_started`. (Invariant: **record before yield** — the
    generator may pause at a yield and never be resumed.)
-3. If summarizing: `summarizeHistory` asks the model (with `SUMMARY_PROMPT`, no
+3. If context ≥ 30k and it frees ≥ 10k tokens: `clearResults` replaces tool results
+   older than the last 10 turns with a note, and records `tool_results_cleared`.
+   If summarizing is still needed: `summarizeHistory` asks the model (with `SUMMARY_PROMPT`, no
    tools) to condense everything between the task and the last 5 turns, then
    history becomes `[task, summary, kept…]` and a `history_summarized` event is
    recorded. Cutting only at turn boundaries keeps every tool result with the
@@ -159,7 +161,8 @@ Two append-only files per session:
 
 ```
 .agent/<id>/events.jsonl   saved events (turn_started, usage_changed, tool_start,
-                           message, history_summarized, session_ended, session_resumed)
+                           message, history_summarized, tool_results_cleared,
+                           session_ended, session_resumed)
 .agent/<id>/state.jsonl    full state per save (turn, cost, plan, sandboxId, branch,
                            baseCommit, lastCommit); the last complete line is current
 ```

@@ -73,6 +73,8 @@ export function reduce(state: UiState, event: AgentEvent): UiState {
       return { ...state, contextTokens: event.contextTokens, costUsd: event.totalCostUsd };
     case "history_summarized":
       return addNotice(state, "[Older history was summarized to save space.]");
+    case "tool_results_cleared":
+      return addNotice(state, "[Old tool results were cleared to save space.]");
     case "session_resumed":
       return addNotice({ ...state, working: true }, "Session resumed.");
     case "session_ended": {

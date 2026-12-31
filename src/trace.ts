@@ -123,6 +123,9 @@ function buildRun(events: TimedEvent[]): TraceSpan {
       case "history_summarized":
         if (modelCall) modelCall.output = event.summary;
         break;
+      case "tool_results_cleared":
+        if (turn) turn.facts.results_cleared = true;
+        break;
       case "message": {
         const { message } = event;
         if (message.role === "assistant") {
