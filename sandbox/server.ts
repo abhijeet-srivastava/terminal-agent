@@ -12,7 +12,8 @@ import { stopLeftovers } from "./leftovers";
 import { CANCEL_RUNNING } from "./protocol";
 import { createTools } from "./tools";
 
-const tools = createTools("/work");
+// The benchmark in eval/ uses other folders.
+const tools = createTools(process.argv[2] ?? "/work");
 let running = new AbortController();
 
 const server = new Server(

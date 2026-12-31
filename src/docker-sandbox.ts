@@ -159,9 +159,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   /** Builds the image if it doesn't exist. Its tag changes whenever its contents do. */
   private async ensureImage(): Promise<string> {
     const source = join(import.meta.dir, "..", "sandbox");
-    const build = await Bun.build({ entrypoints: [join(source, "server.ts")], target: "bun" });
-    const server = await build.outputs[0]?.text();
-    if (!server) throw new Error("Could not build the sandbox's tool server");
+    const server = await buildToolServer();
     const dockerfile = await Bun.file(join(source, "Dockerfile")).text();
 
     const hash = new Bun.CryptoHasher("sha256").update(dockerfile).update(server).digest("hex");
@@ -334,6 +332,15 @@ export class DockerSandbox implements Sandbox {
   }
 }
 
+/** The tool server as a single file, for "bun server.js [folder of the repo]". */
+export async function buildToolServer(): Promise<string> {
+  const entrypoint = join(import.meta.dir, "..", "sandbox", "server.ts");
+  const build = await Bun.build({ entrypoints: [entrypoint], target: "bun" });
+  const server = await build.outputs[0]?.text();
+  if (!server) throw new Error("Could not build the sandbox's tool server");
+  return server;
+}
+
 /** Runs a script in the container's work folder. Stops at the first error. */
 function inContainer(
   id: string,
@@ -351,7 +358,7 @@ async function run(command: string[], stdin?: Uint8Array): Promise<string> {
   return new TextDecoder().decode(await runBytes(command, { stdin }));
 }
 
-type RunOptions = {
+export type RunOptions = {
   stdin?: Uint8Array;
   timeoutMs?: number;
   /** The exit code that also means it took too long. */
@@ -362,7 +369,7 @@ type RunOptions = {
   what?: string;
 };
 
-async function runBytes(
+export async function runBytes(
   command: string[],
   { stdin, timeoutMs, timeoutExitCode, maxBytes = Infinity, what = "The command" }: RunOptions = {},
 ): Promise<Uint8Array> {

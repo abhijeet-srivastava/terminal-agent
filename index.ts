@@ -12,7 +12,7 @@ import { lockSession } from "./src/session-lock";
 import type { SavedState } from "./src/state";
 import { listSessionIds, loadSession, openSessionStorage } from "./src/storage";
 import { langfuseConfig, sendSessionTraces } from "./src/trace-export";
-import { SYSTEM_PROMPT } from "./src/system-prompt";
+import { systemPrompt } from "./src/system-prompt";
 import { InkOutput } from "./src/ui/ink-output";
 
 const USAGE = `Usage: bun index.ts [options] "<task>"
@@ -154,7 +154,7 @@ async function main(): Promise<number> {
     sandboxProvider,
     log: storage.log,
     state: storage.state,
-    systemPrompt: SYSTEM_PROMPT,
+    systemPrompt: systemPrompt(sandbox.info.baseCommit),
     limits,
     interruptedPolicies,
     hooks: createHooks(sandbox.info.worktreepath),

@@ -85,7 +85,7 @@ export function sessionFolder(root: string, sessionId: string): string {
   return join(root, ".agent", sessionId);
 }
 
-class JsonlFile {
+export class JsonlFile {
   private constructor(
     private readonly handle: FileHandle,
     /** Bytes of complete lines written so far. */
@@ -123,7 +123,7 @@ class JsonlFile {
 
 const NEWLINE = 0x0a;
 
-async function readJsonl<T>(path: string): Promise<T[]> {
+export async function readJsonl<T>(path: string): Promise<T[]> {
   const file = Bun.file(path);
   if (!(await file.exists())) return [];
 
